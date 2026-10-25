@@ -57,7 +57,7 @@ Rigging-convention steps (autosplit_core/rigfill.py), applied after the fills:
       face around them), as the rigger paints the head layer.
 
     python tools/peel_merge.py --run <body pass> [--run <facial pass>] --source <picture> \
-        --plan plan.json --out <new body pass folder> [--no-own] [--raw-colour]
+        --plan plan.json --out <new body pass folder> [--no-own] [--raw-colour] [--picture-first]
 """
 import argparse
 import os
@@ -85,9 +85,23 @@ def main():
                          " least this share of the part's peeled shape")
     ap.add_argument("--max-map-rmse", type=float, default=8.0,
                     help="ignore a fitted colour map whose fit error (Lab) is above this")
+    ap.add_argument("--picture-first", action="store_true",
+                    help="the old merge: keep every visible pixel of the picture and paste the peel"
+                         " only where the part is hidden (default: build the part from the peel)")
+    ap.add_argument("--peel-reach", type=float, default=None,
+                    help="replace the picture only this far from the parts in front"
+                         " (share of the part's size; default anywhere the peel disagrees)")
+    ap.add_argument("--min-fidelity", type=float, default=0.85,
+                    help="below this share of agreement with the picture the peel counts as"
+                         " a redraw: keep the picture, clean only the seams")
+    ap.add_argument("--keep-de", type=float, default=13.0,
+                    help="colour difference (Lab) under which the picture's pixel is kept")
     args = ap.parse_args()
     merge(args.run, args.source, args.plan, args.out, no_own=args.no_own, raw_colour=args.raw_colour,
-          min_island=args.min_island, max_map_rmse=args.max_map_rmse)
+          min_island=args.min_island, max_map_rmse=args.max_map_rmse,
+          picture_first=args.picture_first,
+          peel_opts={"reach": args.peel_reach, "min_fidelity": args.min_fidelity,
+                     "keep_de": args.keep_de})
 
 
 if __name__ == "__main__":

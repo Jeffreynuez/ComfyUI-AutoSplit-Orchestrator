@@ -399,6 +399,38 @@ def test_fill_node_names_the_passes_saved_without_transparency():
     assert nf.opaque_passes([body_a, face_0]) == []
 
 
+def test_peel_first_joins_the_hidden_part_without_a_seam():
+    from autosplit_core.fillmerge import peel_first
+    H, W = 80, 120
+    shirt = np.array([200, 190, 160], np.uint8)
+    src = np.zeros((H, W, 3), np.uint8)
+    src[:] = (90, 90, 90)
+    src[10:70, 10:110] = shirt
+    src[10:70, 60:110] = (120, 80, 40)            # a jacket over the right half
+    src[10:70, 58:60] = (20, 20, 20)              # its outline, which no part owns
+    src[30:40, 50:58] = (80, 60, 40)              # its cast shadow on the shirt
+    own = np.zeros((H, W), bool)
+    own[10:70, 10:58] = True
+    may = np.zeros((H, W), bool)
+    may[10:70, 58:110] = True                     # the jacket and the outline
+    A = np.zeros((H, W), bool)
+    A[10:70, 10:100] = True                       # the shirt in the peel
+    paint = np.zeros((H, W, 3), np.uint8)
+    paint[:] = (90, 90, 90)
+    paint[A] = shirt
+    S, rgb, w, fid = peel_first(src, paint, A, own, may)
+    assert S[10:70, 10:100].all() and not S[:, 101:].any()       # one piece, outline closed
+    assert np.abs(rgb[40:50, 56:62].astype(int) - shirt).max() <= 3  # no seam or outline left
+    assert np.abs(rgb[32:38, 52:56].astype(int) - shirt).max() <= 3  # cast shadow gone
+    assert w[45:55, 20:40].min() > 0.99                           # picture kept where it agrees
+    # a peel that redrew the part keeps the picture, only the seam is cleaned
+    paint[A] = (60, 140, 200)
+    S, rgb, w, fid = peel_first(src, paint, A, own, may)
+    assert fid < 0.85 and S[10:70, 10:100].all()
+    assert np.abs(rgb[45:55, 20:40].astype(int) - shirt).max() <= 1   # picture kept
+    assert np.abs(rgb[45:55, 56:58].astype(int) - shirt).max() <= 3   # band from its own colour
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

@@ -10,14 +10,21 @@ hides it. This tool merges that back into a split:
   ownership   every visible pixel goes to the front-most part (draw order),
               so a jacket no longer carries the sleeves drawn in front of it
   fill        for each part named in the plan
-                hidden candidates = pixels owned by parts in front of it (plus,
-                                    for steps marked claim_unowned, visible
-                                    character pixels no part owns)
+                hidden candidates = pixels owned by parts in front of it, and
+                                    the character pixels no part owns (the
+                                    outlines between parts) next to them
                 added             = peeled mask AND hidden candidates
-                part              = owned pixels + peeled pixels in `added`
+                part              = owned pixels + `added`, painted from the
+                                    peel, with the picture's own pixels
+                                    wherever they agree with it (peel_first)
+              so the visible and hidden halves meet without a seam, and the
+              outlines, strands and cast shadows of the parts in front drop
+              out. A peel that disagrees with the picture over much of the
+              part redrew it: then the picture is kept and only the seam band
+              is cleaned. picture_first=True is the earlier merge (picture
+              pixels kept everywhere, the peel pasted only where hidden).
 
-Original visible pixels are never repainted. Writes a copy of the body pass
-(schema 2) for evaluate.py and wiggle.py.
+Writes a copy of the body pass (schema 2) for evaluate.py and wiggle.py.
 
 Plan file (JSON list, one entry per peeled picture):
   [{"image": "<peeled picture, same size as the original>",
@@ -67,8 +74,12 @@ try:
 except ImportError:  # pragma: no cover
     cv2 = None
 
-from . import ownership, rigfill
+from . import ownership, peel, rigfill
 from .parts import back_to_front, load_pass
+
+
+# lower-body garments and what sits on them at the waist
+LOWER_PARTS = peel.LOWER_WORDS + ("sash", "belt")
 
 
 def rgb_to_lab(rgb):
@@ -141,21 +152,143 @@ def _hist_via(q, gen_part, own_px):
     return lab_to_rgb(out)
 
 
-def keep_islands(add, P, A_area, min_share):
-    """Keep added islands that touch the part's own pixels, or that are a
-    large share of its peeled shape. A hidden area continues what is visible;
-    a detached island is usually something the edit invented (a cuff left
-    floating at the jacket's hem)."""
+def keep_islands(add, P, A_area, min_share, reach=2):
+    """Keep added islands that touch the part's own pixels (within `reach`
+    pixels), or that are a large share of its peeled shape. A hidden area
+    continues what is visible; a detached island is usually something the
+    edit invented (a cuff left floating at the jacket's hem)."""
     n, labels, stats, _ = cv2.connectedComponentsWithStats(add.astype(np.uint8), connectivity=8)
-    near = cv2.dilate(P.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    k = 2 * reach + 1
+    near = cv2.dilate(P.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
     touching = set(np.unique(labels[near & add]).tolist())
     thr = min_share * A_area
     ok = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= thr or i in touching]
     return np.isin(labels, ok) & add
 
 
+def _drop_small(mask, min_px):
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    return np.isin(labels, [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= min_px])
+
+
+def peel_first(src, paint, A, own, may, hidden=None, keep_de=13.0, edge_px=3, offset_share=0.2,
+               reach=None, min_fidelity=0.85, rim_px=6):
+    """A part built from its peel, with the picture's own pixels where they agree.
+
+    The peeled picture shows the whole part in one piece, so it is the base:
+    no seam where the visible part meets the hidden part, no outline or
+    cast shadow of the parts in front, no strands of hair left on a face.
+    The picture is sharper than the peel (the edits are made at ~1.5 MP), so
+    its pixels come back wherever they show the same paint as the peel.
+
+    All arrays are crops of one box:
+      src    the picture (HxWx3)
+      paint  the peeled picture, colour-mapped onto the picture (valid inside A)
+      A      the part in the peeled picture
+      own    the part's visible pixels (it is the front-most part there)
+      may    where it may continue: pixels owned by parts in front of it, and
+             character pixels no part owns (the outlines between parts)
+      hidden the part's hidden pixels when the caller has chosen them
+             (default: A & may)
+      reach  replace the picture only this far from the parts in front (a
+             share of the part's size), where their outlines, strands and
+             shadows are; None: anywhere the peel disagrees
+      rim_px how deep the peel's own outline round the part is cleaned
+      min_fidelity  a peel that agrees with the picture on less than this
+             share of the visible part redrew it (a cropped jacket turned
+             into a vest): then the picture is kept, and only the band along
+             the parts in front is re-coloured, from the part's own colours
+    Returns (shape, rgb, w, fidelity): the part's shape, its colours, the
+    picture's share (0..1) of each visible pixel, and the share of the
+    visible part where the peel agreed with the picture."""
+    S = own | ((A & may) if hidden is None else hidden)
+    # close the hairline gaps the split leaves between parts, but only into
+    # pixels the part may take
+    S = cv2.morphologyEx(S.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8)).astype(bool)
+    S = rigfill.main_islands(S & (own | may), 0.05)
+    h, w_ = S.shape
+    lab_src = cv2.cvtColor(src, cv2.COLOR_RGB2LAB).astype(np.float32)
+    lab_pm = cv2.cvtColor(paint, cv2.COLOR_RGB2LAB).astype(np.float32)
+    # the picture's local colour cast, carried a short way into the peel
+    # (fitted only where the two agree, so cast shadows do not spread)
+    d = lab_src - lab_pm
+    agree = (own & A & (np.linalg.norm(d, axis=2) < 15)).astype(np.float32)
+    sig = max(2.0, offset_share * max(h, w_))
+    wgt = cv2.GaussianBlur(agree, (0, 0), sig)
+    off = np.stack([cv2.GaussianBlur(d[..., c] * agree, (0, 0), sig) for c in range(3)], -1)
+    off *= (np.clip(wgt / 0.05, 0, 1) / np.maximum(wgt, 1e-3))[..., None]
+    lab_pc = lab_pm + off
+    pc = cv2.cvtColor(np.clip(lab_pc, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+    # keep the picture where it agrees with the peel (or where the peel shows
+    # something else: a neckline cut wider), never in a thin band along the
+    # parts in front (their outline and cast shadow); specks are cleaned and
+    # the switch is softened over a couple of pixels
+    k = 2 * edge_px + 1
+    edge_front = own & cv2.dilate(may.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+    keep = own & ((np.linalg.norm(lab_src - lab_pc, axis=2) < keep_de) | ~A)
+    both = own & A
+    fidelity = float(keep[both].mean()) if both.any() else 1.0
+    redrawn = fidelity < min_fidelity
+    if redrawn:
+        keep = own.copy()
+    elif reach is not None and may.any():
+        ys, xs = np.nonzero(S)
+        size = max(ys.max() - ys.min(), xs.max() - xs.min()) + 1
+        dist = cv2.distanceTransform((~may).astype(np.uint8), cv2.DIST_L2, 5)
+        keep |= own & (dist > reach * size)
+    keep = (cv2.medianBlur(keep.astype(np.uint8) * 255, 5) > 127) & own & ~edge_front
+    min_px = max(30, int(0.002 * own.sum()))
+    keep = _drop_small(keep, min_px)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((own & ~keep).astype(np.uint8), connectivity=8)
+    touch = set(np.unique(labels[edge_front]).tolist())
+    keep |= np.isin(labels, [i for i in range(1, n)
+                             if stats[i, cv2.CC_STAT_AREA] < min_px and i not in touch])
+    # soften on the kept side, so a dropped pixel keeps none of the picture
+    keep = cv2.erode(keep.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    w = cv2.GaussianBlur(keep.astype(np.float32), (0, 0), 1.0) * own
+    w[own & ~A & ~edge_front] = 1.0
+    if redrawn:
+        # the peel redrew the part: the band along the parts in front takes
+        # the part's own colour from just inside it, not the peel's
+        inside = own & ~edge_front
+        if inside.any() and edge_front.any():
+            pc = pc.copy()
+            pc[edge_front] = rigfill.nearest_colours(src, inside, edge_front, inset=1)
+    rgb = (w[..., None] * src + (1 - w[..., None]) * pc).round().astype(np.uint8)
+    # shape pixels the peel does not paint (closed gaps): nearest painted colour
+    unpainted = S & ~A & (w < 0.5)
+    if unpainted.any() and (S & ~unpainted).any():
+        rgb[unpainted] = rigfill.nearest_colours(rgb, S & ~unpainted, unpainted, inset=2)
+    # the peel's own outline round the part (an ink line, or a neighbour's
+    # colour bled in) is not part of the layer: re-colour a thin band at the
+    # edge from the colours just inside it where it is much different
+    kb = 2 * rim_px + 1
+    band = S & ~cv2.erode(S.astype(np.uint8), np.ones((kb, kb), np.uint8)).astype(bool) & (w < 0.5)
+    inner = cv2.erode(S.astype(np.uint8), np.ones((kb + 2, kb + 2), np.uint8)).astype(bool)
+    if band.any() and inner.sum() >= 0.2 * S.sum():
+        cols = rigfill.nearest_colours(rgb, inner, band, inset=0)
+        bad = np.linalg.norm(rgb_to_lab(rgb[band]) - rgb_to_lab(cols), axis=1) > 10
+        bi = np.flatnonzero(band.ravel())[bad]
+        rgb.reshape(-1, 3)[bi] = cols[bad]
+    return S, rgb, w, fidelity
+
+
+def feather(mask, rgb, sigma=0.7):
+    """A soft edge for a hard-edged part: alpha from a sub-pixel blur of the
+    shape (at least half inside it), the ring just outside painted from the
+    nearest pixel inside. Returns (alpha 0..255, rgb)."""
+    a = np.clip(cv2.GaussianBlur(mask.astype(np.float32), (0, 0), sigma), 0, 1)
+    a[mask] = np.maximum(a[mask], 0.5)
+    a[a < 0.02] = 0
+    ring = (a > 0) & ~mask
+    rgb = rgb.copy()
+    if ring.any():
+        rgb[ring] = rigfill.nearest_colours(rgb, mask, ring, inset=1)
+    return (a * 255).round().astype(np.uint8), rgb
+
+
 def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.3,
-          max_map_rmse=8.0, plan_name=None, log=print):
+          max_map_rmse=8.0, plan_name=None, log=print, picture_first=False, peel_opts=None):
     """Merge the peels and rules of `plan` into a copy of the body pass.
 
     runs        [body pass folder, facial pass folder]
@@ -167,6 +300,11 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
     min_island  keep an added island that does not touch the part when it is
                 at least this share of the part's peeled shape
     max_map_rmse ignore a fitted colour map whose fit error (Lab) is above this
+    picture_first the June-October behaviour: keep every visible pixel of the
+                picture and paste the peel only where the part is hidden (seams
+                where they meet, front parts' outlines and shadows left in).
+                By default a peeled part is built from the peel, with the
+                picture's pixels where they agree (peel_first)
     Returns [(part, owned-away px, filled px, parts it is behind)]."""
     if isinstance(plan, str):
         plan_name = os.path.basename(plan)
@@ -251,12 +389,32 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             skip = [names_idx[t] for t in step.get("exclude", {}).get(tag, []) if t in names_idx]
             if skip:
                 region &= ~np.isin(owner, skip)
-            add = A & region & ~P
-            if tag in added:
-                add &= ~added[tag]["mask"]
+            first = (not picture_first and not raw_colour and tag not in added
+                     and step.get("colour") != "interior")
+            if first:
+                if peel._has(tag, peel.UPPER_WORDS) and not peel._has(tag, LOWER_PARTS):
+                    # an upper garment does not continue down behind the
+                    # skirt or the sash (an edit tends to redraw a cropped
+                    # jacket as a long vest)
+                    low = np.isin(owner, [names_idx[t] for t in names_idx if peel._has(t, LOWER_PARTS)])
+                    region = region & ~(low & ~cv2.dilate(P.astype(np.uint8), np.ones((13, 13), np.uint8)).astype(bool))
+                # hidden pixels: islands that reach the visible part across
+                # the split's hairline gaps; then the character pixels no part
+                # owns (the outlines between parts) next to them
+                add = keep_islands(A & region & ~P, P, A.sum(), min_island, reach=4)
+                near = cv2.dilate((P | add).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+                orph = np.zeros((H, W), bool)
+                orph[by0:by1, bx0:bx1] = orphan[by0:by1, bx0:bx1]
+                add |= A & orph & near & ~P
+                may = region | orph
+            else:
+                add = A & region & ~P
+                if tag in added:
+                    add &= ~added[tag]["mask"]
             if not add.any():
                 continue
-            add = keep_islands(add, P, A.sum(), min_island)
+            if not first:
+                add = keep_islands(add, P, A.sum(), min_island)
             rec = added.setdefault(tag, {"mask": np.zeros((H, W), bool),
                                          "rgb": np.zeros((H, W, 3), np.uint8), "behind": set(),
                                          "sources": []})
@@ -288,6 +446,27 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     how = "global"
                 if step.get("colour") in maps:
                     how = step["colour"]
+                if first:
+                    # build the whole part from the peel (peel_first), in the box
+                    c = (slice(by0, by1), slice(bx0, bx1))
+                    Ac = A[c]
+                    paint = img[c].copy()
+                    paint[Ac] = maps[how](paint[Ac])
+                    Sc, rgbc, wc, fid = peel_first(src_rgb[c], paint, Ac, P[c], may[c], hidden=add[c],
+                                              **(peel_opts or {}))
+                    shape = np.zeros((H, W), bool)
+                    shape[c] = Sc
+                    add = shape & ~P
+                    rec["mask"] |= add
+                    rec["rgb"][c][Sc] = rgbc[Sc]
+                    rec["repaint"] = P.copy()
+                    rec["claimed"] = rec.get("claimed", 0) + int((add & orphan).sum())
+                    rec["picture_share"] = round(float((wc[P[c]] > 0.5).mean()) if P.any() else 0.0, 3)
+                    rec["peel_fidelity"] = round(fid, 3)
+                    rec.setdefault("colour", []).append(how + "+peel_first")
+                    rec["behind"] |= set(front)
+                    rec["sources"].append(os.path.basename(step["image"]))
+                    continue
                 px = maps[how](px)
             if step.get("colour") == "interior":
                 # a part behind the head / body: one flat deep-shadow colour
@@ -380,6 +559,8 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             rec = added.get(tag)
             if rec is not None:
                 rgb[rec["mask"]] = rec["rgb"][rec["mask"]]
+                if rec.get("repaint") is not None:
+                    rgb[rec["repaint"]] = rec["rgb"][rec["repaint"]]
                 m |= rec["mask"]
             paint[tag] = (m, rgb)
         return paint[tag]
@@ -506,6 +687,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             add = rec["mask"] & ~own
             canvas[add, :3] = rec["rgb"][add]
             canvas[add, 3] = 255
+            if rec.get("repaint") is not None:
+                rp = rec["repaint"] & own
+                canvas[rp, :3] = rec["rgb"][rp]
             m |= add
             n_add = int(add.sum())
         e = entries[tag]
@@ -513,6 +697,14 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             e["flags"] = sorted(set(e.get("flags", [])) | {"fully_covered"})
             report.append((tag, int(full.sum() - own.sum()), 0, []))
             continue
+        if rec is not None and rec.get("repaint") is not None:
+            # a part built from its peel gets a soft edge like the split's parts
+            fb = ownership.expand_box(ownership.bbox(m), 0.02, (H, W))
+            c = (slice(fb[1], fb[3]), slice(fb[0], fb[2]))
+            a, frgb = feather(m[c], canvas[c][..., :3])
+            canvas[c][..., :3] = frgb
+            canvas[c][..., 3] = a
+            m = canvas[..., 3] > 0
         bx0, by0, bx1, by1 = ownership.bbox(m)
         Image.fromarray(canvas[by0:by1, bx0:bx1]).save(os.path.join(out, e["file"]))
         e["xyxy"] = [bx0, by0, bx1, by1]
@@ -526,6 +718,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             e["fill"] = {"added_px": n_add, "behind": sorted(rec["behind"]),
                          "sources": rec["sources"], "colour": rec.get("colour", []),
                          "claimed_unowned_px": rec.get("claimed", 0)}
+            if "picture_share" in rec:
+                e["fill"]["picture_share"] = rec["picture_share"]
+                e["fill"]["peel_fidelity"] = rec["peel_fidelity"]
         e["flags"] = sorted(flags)
         report.append((tag, int(full.sum() - own.sum()), n_add, sorted(rec["behind"]) if rec else []))
 
@@ -569,7 +764,8 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 e["z_order"] = n - 1 - e["draw_index"]
 
     meta["fill"] = {"plan": plan_name, "owned": not no_own,
-                    "colour_match": not raw_colour}
+                    "colour_match": not raw_colour,
+                    "mode": "picture_first" if (picture_first or raw_colour) else "peel_first"}
     with open(os.path.join(out, "parts_metadata.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
     log("%-16s %9s %9s  behind" % ("part", "-owned", "+filled"))

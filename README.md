@@ -129,7 +129,8 @@ What the node does, with no per-character prompts:
 
 1. plans "peels" from the part labels, draw order and colours (`autosplit_core/peel.py`), such as the base body in a plain top and briefs, the skirt without the sash, the jacket without the arms, and the head without the hair;
 2. makes each one with Flux.2 Klein, 4B, or 9B when whole arms or legs come off, and splits it again with SAM 3;
-3. merges the peeled shapes into the hidden areas and applies the rigging conventions (`autosplit_core/rigfill.py`): limbs continue under the part they join, open garments get their own back layer (`jacket back`, `skirt back`), back hair and garment backs are painted in deep shadow, and the head is plain skin under the facial features.
+3. builds each peeled part from its peel, in one piece, and brings the picture's sharper pixels back wherever they show the same paint. That leaves no seam where the visible part meets the hidden part, and drops the outlines, strands and cast shadows of the parts in front. When a peel redrew a part instead of uncovering it (a cropped jacket turned into a vest), the picture is kept and only the seams are cleaned;
+4. applies the rigging conventions (`autosplit_core/rigfill.py`): limbs continue under the part they join, open garments get their own back layer (`jacket back`, `skirt back`), back hair and garment backs are painted in deep shadow, and the head is plain skin under the facial features.
 
 It writes `<body pass>_filled/` (the filled parts, same layout as a split) and `<body pass>_fill/` (the edits and their splits). It takes about a minute and a half on an RTX 4080 Super. `base_layer` is the rig's convention for what the base body wears. The same fill runs from a terminal with `python tools/run_fill.py --run <body run> --run <facial run> --source <picture>`.
 
