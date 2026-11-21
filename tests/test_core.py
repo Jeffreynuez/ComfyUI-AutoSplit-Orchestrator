@@ -296,11 +296,15 @@ def test_rig_rules_for_a_split():
 
 
 def test_picture_silhouette_keys_out_a_plain_background():
-    rgb = np.full((80, 80, 3), 83, np.uint8)
-    rgb[20:60, 20:60] = (200, 150, 120)
-    rgb[35:45, 35:45] = 83                       # a background-coloured hole inside
+    rgb = np.full((300, 300, 3), 83, np.uint8)
+    rgb[40:260, 40:260] = (200, 150, 120)
+    rgb[60:66, 60:66] = 83                       # a small background-coloured detail inside
+    rgb[120:200, 120:200] = 83                   # the background seen through (arm akimbo)
     sil = rigfill.picture_silhouette(rgb)
-    assert sil[40, 40] and sil[25, 25] and not sil[5, 5] and not sil[70, 30]
+    assert sil[62, 62] and sil[50, 50] and not sil[5, 5] and not sil[280, 30]
+    assert not sil[160, 160]
+    assert rigfill.picture_silhouette(rgb, max_hole=None)[160, 160]
+    assert tuple(rigfill.background_colour(rgb)) == (83, 83, 83)
 
 
 def test_plan_paints_plain_skin_under_the_facial_features():
@@ -399,36 +403,183 @@ def test_fill_node_names_the_passes_saved_without_transparency():
     assert nf.opaque_passes([body_a, face_0]) == []
 
 
-def test_peel_first_joins_the_hidden_part_without_a_seam():
-    from autosplit_core.fillmerge import peel_first
-    H, W = 80, 120
-    shirt = np.array([200, 190, 160], np.uint8)
-    src = np.zeros((H, W, 3), np.uint8)
-    src[:] = (90, 90, 90)
-    src[10:70, 10:110] = shirt
-    src[10:70, 60:110] = (120, 80, 40)            # a jacket over the right half
-    src[10:70, 58:60] = (20, 20, 20)              # its outline, which no part owns
-    src[30:40, 50:58] = (80, 60, 40)              # its cast shadow on the shirt
-    own = np.zeros((H, W), bool)
-    own[10:70, 10:58] = True
-    may = np.zeros((H, W), bool)
-    may[10:70, 58:110] = True                     # the jacket and the outline
-    A = np.zeros((H, W), bool)
-    A[10:70, 10:100] = True                       # the shirt in the peel
-    paint = np.zeros((H, W, 3), np.uint8)
-    paint[:] = (90, 90, 90)
-    paint[A] = shirt
-    S, rgb, w, fid = peel_first(src, paint, A, own, may)
-    assert S[10:70, 10:100].all() and not S[:, 101:].any()       # one piece, outline closed
-    assert np.abs(rgb[40:50, 56:62].astype(int) - shirt).max() <= 3  # no seam or outline left
-    assert np.abs(rgb[32:38, 52:56].astype(int) - shirt).max() <= 3  # cast shadow gone
-    assert w[45:55, 20:40].min() > 0.99                           # picture kept where it agrees
-    # a peel that redrew the part keeps the picture, only the seam is cleaned
-    paint[A] = (60, 140, 200)
-    S, rgb, w, fid = peel_first(src, paint, A, own, may)
-    assert fid < 0.85 and S[10:70, 10:100].all()
-    assert np.abs(rgb[45:55, 20:40].astype(int) - shirt).max() <= 1   # picture kept
-    assert np.abs(rgb[45:55, 56:58].astype(int) - shirt).max() <= 3   # band from its own colour
+def test_gap_strips_go_back_to_their_part_and_the_line_to_the_front_part():
+    from autosplit_core import gaps
+    H, W = 60, 120
+    rgb = np.zeros((H, W, 3), np.uint8)
+    rgb[:, :58] = (200, 190, 160)                 # shirt (behind)
+    rgb[:, 58:62] = (20, 20, 20)                  # the line drawn between them
+    rgb[:, 62:] = (120, 80, 40)                   # jacket (in front)
+    owner = np.full((H, W), -1, np.int32)
+    owner[:, :52] = 0                             # both masks stop short of the line
+    owner[:, 68:] = 1
+    free = owner < 0
+    assert gaps.thin(free, 21)[30, 60] and not gaps.thin(free, 9)[30, 60]
+    got = gaps.assign(owner, gaps.thin(free, 21), [0, 1], reach=8, rgb=rgb)
+    assert (owner[:, 52:58] == 0).all()           # the shirt's own rim
+    assert (owner[:, 58:] == 1).all()             # the line and the jacket's rim: the part in front
+    assert got == {0: 6 * H, 1: 10 * H}
+    # a wide region is not a strip; a small island joins the part round it
+    owner[:] = 0
+    owner[20:40, 30:60] = -1
+    assert not gaps.thin(owner < 0, 9)[30, 45]
+    owner[5:8, 100:103] = -1
+    got, left = gaps.absorb_small(owner, owner < 0, [0], max_px=50)
+    assert (owner[5:8, 100:103] == 0).all() and left == [(600, 30, 20, 60, 40)]
+
+
+def test_unmix_and_edge_alpha_give_the_picture_back():
+    from autosplit_core.fillmerge import unmix
+    rng = np.random.default_rng(1)
+    c = rng.integers(0, 256, (500, 3)).astype(np.uint8)
+    p = rng.integers(0, 256, (500, 3)).astype(np.uint8)
+    for at_least in (None, rng.random(500).astype(np.float32)):
+        k, a = unmix(c, p, at_least)
+        af = a[:, None] / 255.0
+        back = af * k + (1 - af) * p
+        assert np.abs(back - c).max() <= 1.5
+    k, a = unmix(np.array([[60, 50, 40]], np.uint8), np.array([[200, 180, 160]], np.uint8))
+    assert 150 < a[0] < 255 and k.max() < 60      # a shadow: dark and see-through
+    k, a = unmix(np.array([[10, 10, 10]], np.uint8), np.array([[200, 180, 160]], np.uint8))
+    assert a[0] == 255                            # an outline: solid
+    # the outer edge: half part, half background
+    f, b = np.array([[20, 20, 20]] * 3, np.uint8), np.array([222, 222, 222], np.uint8)
+    c = np.array([[121, 121, 121], [20, 20, 20], [60, 200, 60]], np.uint8)
+    al = rigfill.edge_alpha(c, f, b)
+    assert abs(al[0] - 0.5) < 0.01 and al[1] == 1.0 and al[2] == 1.0     # mix, part, not a mix
+
+
+def _shirt_and_jacket():
+    """A shirt with a jacket over its right half: the jacket's outline and a
+    strand of it lie on the shirt's visible pixels, and it casts a shadow."""
+    H, W = 640, 1120
+    shirt, jacket, bgc = (200, 190, 160), (120, 80, 40), (90, 90, 90)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    src[80:560, 80:960] = shirt
+    src[80:560, 560:960] = jacket
+    src[80:560, 554:560] = (20, 20, 20)           # the jacket's outline
+    src[240:250, 500:554] = jacket                # a strand of it over the shirt
+    src[360:440, 546:554] = (150, 142, 120)       # its shadow on the shirt
+    peel_img = np.full((H, W, 3), bgc, np.uint8)
+    peel_img[80:560, 80:880] = shirt              # the shirt with the jacket taken away
+    return H, W, src, peel_img, shirt, jacket
+
+
+def test_front_marks_finds_the_outline_strand_and_shadow_of_the_part_in_front():
+    from autosplit_core import fillmerge
+    H, W, src, peel_img, shirt, jacket = _shirt_and_jacket()
+    owner = np.full((H, W), -1, np.int32)
+    owner[80:560, 80:557] = 0                     # the shirt's mask runs onto the outline
+    owner[80:560, 557:960] = 1
+    own, A = owner == 0, rect(H, W, 80, 560, 80, 880)
+    paint, de, fid = fillmerge.local_cast(src, peel_img, own & A)
+    assert fid > 0.85
+    give, to = fillmerge.front_marks(src, paint, de, own, A, owner, 0, band=1, shadow_reach=14, grow=14,
+                                     inside=3)
+    assert give[300, 555] and give[245, 510] and give[400, 550]   # outline, strand, shadow
+    assert not give[150, 300] and (to[give] == 1).all()           # the shirt itself stays
+    # a peel that redrew the part does not agree with the picture: the merge
+    # then leaves the part's edges alone
+    other = peel_img.copy()
+    other[80:560, 80:880] = (60, 140, 200)
+    assert fillmerge.local_cast(src, other, own & A)[2] < 0.85
+    # the other way round: a jacket mask reaching onto the shirt gives it back
+    owner[80:560, 548:557] = 1
+    own = owner == 0
+    paint, de, fid = fillmerge.local_cast(src, peel_img, own & A)
+    mine, veiled = fillmerge.back_marks(src, paint, de, own, A, owner, 0, reach=4)
+    assert mine[150, 549] and not mine[150, 556] and not mine[245, 549]   # shirt back; outline, strand not
+
+
+def _write_pass(folder, W, H, parts, character="t", facial=False):
+    """A schema-2 pass folder: parts = [(tag, mask, HxWx3 rgb)], back to front."""
+    import json
+    from PIL import Image
+    os.makedirs(folder)
+    entries = []
+    for k, (tag, m, rgb) in enumerate(parts):
+        x0, y0, x1, y1 = ownership.bbox(m)
+        rgba = np.zeros((y1 - y0, x1 - x0, 4), np.uint8)
+        rgba[..., :3] = rgb[y0:y1, x0:x1]
+        rgba[..., 3] = m[y0:y1, x0:x1] * 255
+        fn = "%s_%s.png" % (character, tag.replace(" ", "_"))
+        Image.fromarray(rgba).save(os.path.join(folder, fn))
+        entries.append({"tag": tag, "file": fn, "xyxy": [x0, y0, x1, y1], "xyxy_full": [x0, y0, x1, y1],
+                        "draw_index": k, "z_order": len(parts) - 1 - k, "flags": []})
+    with open(os.path.join(folder, "parts_metadata.json"), "w") as f:
+        json.dump({"schema_version": 2, "character": character, "pass": "facial" if facial else "body",
+                   "image_size": [W, H], "crop_transform": None, "parts": entries}, f)
+    return folder
+
+
+def _on_canvas(part, H, W):
+    full = np.zeros((H, W, 4), np.uint8)
+    full[part.y0:part.y0 + part.rgba.shape[0], part.x0:part.x0 + part.rgba.shape[1]] = part.rgba
+    return full
+
+
+def test_fill_merge_gives_the_picture_back_and_keeps_the_part_behind_clean():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, peel_img, shirt, jacket = _shirt_and_jacket()
+    root = tempfile.mkdtemp()
+    # the split: both masks stop short of the parts' edges, and the shirt's runs onto the outline
+    body = _write_pass(os.path.join(root, "body"), W, H, [
+        ("shirt", rect(H, W, 84, 556, 84, 557), src), ("jacket", rect(H, W, 84, 556, 564, 956), src)])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("shirt", rect(H, W, 82, 558, 82, 878), peel_img)])
+    Image.fromarray(peel_img).save(os.path.join(root, "peel.png"))
+    plan = [{"image": os.path.join(root, "peel.png"), "run": run, "parts": {"shirt": ["shirt"]}}]
+    out = os.path.join(root, "filled")
+    lines = []
+    fillmerge.merge([body], src, plan, out, log=lines.append)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    # the parts put back together are the picture
+    assert meta["fill"]["mode"] == "exact_rest_pose" and any("rest pose" in ln for ln in lines)
+    assert meta["fill"]["rest_pose"]["differs_px"] == 0 and meta["fill"]["rest_pose"]["missing_px"] == 0
+    parts = {p.tag: p for p in load_pass(out)}
+    res = checks.rest_pose(back_to_front(list(parts.values())), src)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0
+    sh, jk = _on_canvas(parts["shirt"], H, W), _on_canvas(parts["jacket"], H, W)
+    # the shirt continues under the jacket, in one piece, in its own colour:
+    # no outline, no strand, no hard-edged shadow left on it
+    assert (sh[90:550, 90:870, 3] == 255).all()
+    assert np.abs(sh[90:550, 90:870, :3].astype(int) - shirt).max() <= 12
+    # ...because they are the jacket's: outline solid, strand all but solid, shadow dark and see-through
+    assert jk[300, 556, 3] == 255 and jk[245, 510, 3] >= 200
+    assert np.abs(jk[245, 510, :3].astype(int) - jacket).max() <= 25
+    assert 0 < jk[400, 550, 3] < 200 and jk[400, 550, :3].max() < 100
+    # the character's outer edge is the picture's, never a pixel of background colour kept solid
+    assert sh[300, 80, 3] == 255 and jk[300, 959, 3] == 255 and sh[300, 78, 3] == 0
+
+
+def test_fill_merge_closes_the_slit_a_short_peel_leaves():
+    import tempfile
+    from PIL import Image
+    from autosplit_core import fillmerge
+    from autosplit_core.parts import load_pass
+    H, W = 640, 1120
+    src = np.full((H, W, 3), 90, np.uint8)
+    src[80:560, 80:960] = (200, 190, 160)
+    src[80:560, 560:960] = (120, 80, 40)
+    peel_img = np.full((H, W, 3), 90, np.uint8)
+    peel_img[80:560, 80:880] = (200, 190, 160)
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [
+        ("shirt", rect(H, W, 80, 560, 80, 560), src), ("jacket", rect(H, W, 80, 560, 560, 960), src)])
+    # the peel's own split misses a 2 px strip right where the jacket's edge was
+    a = rect(H, W, 80, 560, 80, 560) | rect(H, W, 80, 560, 562, 880)
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("shirt", a, peel_img)])
+    Image.fromarray(peel_img).save(os.path.join(root, "peel.png"))
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, [{"image": os.path.join(root, "peel.png"), "run": run,
+                                   "parts": {"shirt": ["shirt"]}}], out, log=lambda s: None)
+    sh = _on_canvas({p.tag: p for p in load_pass(out)}["shirt"], H, W)
+    assert (sh[300, 90:870, 3] == 255).all()              # no see-through slit at x 560-561
+    assert np.abs(sh[300, 555:566, :3].astype(int) - (200, 190, 160)).max() <= 6
 
 
 if __name__ == "__main__":

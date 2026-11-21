@@ -96,12 +96,13 @@ def underlap(child, parent, allowed, length_frac, touch_px=4, step=3):
     return out
 
 
-def nearest_colours(rgb, src, target, inset=6):
-    """Colours for `target` pixels copied from the nearest `src` pixel, taken a
-    few pixels inside the source so edge lines and cast shadows are not
-    smeared across the fill. Returns an (N, 3) uint8 array in target order."""
-    if not target.any():
-        return np.zeros((0, 3), np.uint8)
+def nearest_source(src, target, inset=0):
+    """For every `target` pixel, the nearest `src` pixel: (ys, xs) arrays in
+    the target's raster order (None when either mask is empty). With `inset`
+    the source is first shrunk by that many pixels (when enough of it is
+    left), so the answer comes from inside the source, clear of its edge."""
+    if not target.any() or not src.any():
+        return None
     box = _crop_box([src, target], 2, src.shape)
     x0, y0, x1, y1 = box
     s = src[y0:y1, x0:x1]
@@ -110,8 +111,6 @@ def nearest_colours(rgb, src, target, inset=6):
         inner = cv2.erode(s.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
         if inner.sum() >= 0.2 * s.sum():
             s = inner
-    if not s.any():
-        return np.zeros((int(target.sum()), 3), np.uint8)
     _, lab = cv2.distanceTransformWithLabels((~s).astype(np.uint8), cv2.DIST_L2, 5,
                                              labelType=cv2.DIST_LABEL_PIXEL)
     sy, sx = np.nonzero(s)
@@ -120,7 +119,19 @@ def nearest_colours(rgb, src, target, inset=6):
     lut[lab[sy, sx]] = np.arange(len(sy))
     ty, tx = np.nonzero(target[y0:y1, x0:x1])
     k = lut[lab[ty, tx]]
-    return rgb[y0:y1, x0:x1][sy[k], sx[k]]
+    return sy[k] + y0, sx[k] + x0
+
+
+def nearest_colours(rgb, src, target, inset=6):
+    """Colours for `target` pixels copied from the nearest `src` pixel, taken a
+    few pixels inside the source so edge lines and cast shadows are not
+    smeared across the fill. Returns an (N, 3) uint8 array in target order."""
+    if not target.any():
+        return np.zeros((0, 3), np.uint8)
+    near = nearest_source(src, target, inset)
+    if near is None:
+        return np.zeros((int(target.sum()), 3), np.uint8)
+    return rgb[near[0], near[1]]
 
 
 def main_islands(mask, min_share=0.1):
@@ -159,12 +170,38 @@ def interior_colour(rgb_pixels, lightness=0.25, chroma=0.3):
     return out.reshape(3)
 
 
-def picture_silhouette(rgb, tol=8.0, border=8):
+def background_colour(rgb, border=8):
+    """The plain background's colour (RGB uint8), read off the picture's border."""
+    edge = np.concatenate([rgb[:border].reshape(-1, 3), rgb[-border:].reshape(-1, 3),
+                           rgb[:, :border].reshape(-1, 3), rgb[:, -border:].reshape(-1, 3)])
+    return np.median(edge, axis=0).round().astype(np.uint8)
+
+
+def edge_alpha(c, f, b, max_off=14.0, min_span=30.0):
+    """How much of an edge pixel is the part: the picture's pixel `c` as a
+    mix of the part's colour `f` (taken just inside it) and the background
+    `b`. Pixels that are not such a mix (off the line between the two by more
+    than `max_off`, or a part too close to the background's colour to tell)
+    count as all part. c, f: (N, 3); b: (3,). Returns (N,) float 0..1."""
+    c, f, b = c.astype(np.float32), f.astype(np.float32), np.asarray(b, np.float32)
+    fb = f - b
+    den = (fb * fb).sum(axis=1)
+    t = ((c - b) * fb).sum(axis=1) / np.maximum(den, 1.0)
+    off = np.linalg.norm(c - (b + t[:, None] * fb), axis=1)
+    mix = (den > min_span ** 2) & (off < max_off) & (t < 0.97)
+    return np.where(mix, np.clip(t, 0.0, 1.0), 1.0).astype(np.float32)
+
+
+def picture_silhouette(rgb, tol=8.0, border=8, max_hole=0.002):
     """The character's pixels in a picture on a plain background: everything
     more than `tol` (Lab) from the background colour, read off the picture's
-    border, with enclosed holes filled. Lets a fill claim visible pixels the
-    split left to no part (a neck between face and torso)."""
-    H, W = rgb.shape[:2]
+    border. Lets a fill claim visible pixels the split left to no part (a
+    neck between face and torso).
+
+    Background-coloured islands inside the character count as character when
+    they are small (the white of an eye on a white page): up to `max_hole` of
+    the character's area. A larger one is the background seen through, as
+    between an arm and the body (None: fill every enclosed hole)."""
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     edge = np.concatenate([lab[:border].reshape(-1, 3), lab[-border:].reshape(-1, 3),
                            lab[:, :border].reshape(-1, 3), lab[:, -border:].reshape(-1, 3)])
@@ -173,4 +210,12 @@ def picture_silhouette(rgb, tol=8.0, border=8):
     fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     ff = np.pad(fg, 1)
     cv2.floodFill(ff, None, (0, 0), 2)
-    return ff[1:-1, 1:-1] != 2
+    holes = ff[1:-1, 1:-1] == 0
+    sil = fg.astype(bool)
+    if max_hole is None:
+        return sil | holes
+    if holes.any():
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(holes.astype(np.uint8), connectivity=4)
+        small = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] <= max_hole * sil.sum()]
+        sil |= np.isin(labels, small)
+    return sil

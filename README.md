@@ -55,13 +55,13 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 | Path | What it is |
 |---|---|
 | `ComfyUI-AutoSplit-Orchestrator/` | The custom ComfyUI nodes: `AutoSplitOrchestratorSAM3` (the main orchestrator), `HeadCropUpscale`, `AutoSplitFillKlein` (the hidden-area fill), `AsymmetricMaskExpand`, `SplitLeftRight`, and the legacy SAM 2 orchestrator. |
-| `ComfyUI-AutoSplit-Orchestrator/autosplit_core/` | The logic the nodes use, free of ComfyUI so it can be tested on its own: mask cleanup, left/right assignment, evidence-based draw order, facial merge, pixel ownership, fill planning (`peel.py`), rigging rules (`rigfill.py`) and the fill merge (`fillmerge.py`). |
+| `ComfyUI-AutoSplit-Orchestrator/autosplit_core/` | The logic the nodes use, free of ComfyUI so it can be tested on its own: mask cleanup, left/right assignment, evidence-based draw order, facial merge, pixel ownership (`ownership.py`, `gaps.py`), fill planning (`peel.py`), rigging rules (`rigfill.py`), the fill merge (`fillmerge.py`) and the rest-pose check (`checks.py`). |
 | `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with **Split Character**, **Export to Spine** and **Generate Skin**. Standard library only, so it runs in Krita's bundled Python with nothing to install. |
 | `krita_plugin/autosplit_studio/comfy_client.py` | The ComfyUI client every entry point shares: upload, queue with a run id, wait, read the run's metadata, place parts, order them. |
 | `2D_Character_AutoSplit_SAM3.json` | The ComfyUI workflow in API format. |
 | `comfy_autosplit_test.py` | Runs a split from a terminal, without Krita. |
 | `spine_export.py` | Writes a Spine project from a run (`--run-id`, or `--body` / `--face` folders). |
-| `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |
+| `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), the rest-pose check (`rest_check.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |
 | `tests/` | Unit tests for `autosplit_core` and a smoke test of the node with a fake SAM 3. |
 | `examples/salena/` | Sample output: part PNGs and the Spine skeleton JSON. |
 | `restyle_test.py`, `Flux_Klein_Krita_Inpaint.json`, `NovaAnimeXL_Krita_Inpaint.json` | The restyle path behind **Generate Skin**. Being rebuilt; see Limitations. |
@@ -129,10 +129,14 @@ What the node does, with no per-character prompts:
 
 1. plans "peels" from the part labels, draw order and colours (`autosplit_core/peel.py`), such as the base body in a plain top and briefs, the skirt without the sash, the jacket without the arms, and the head without the hair;
 2. makes each one with Flux.2 Klein, 4B, or 9B when whole arms or legs come off, and splits it again with SAM 3;
-3. builds each peeled part from its peel, in one piece, and brings the picture's sharper pixels back wherever they show the same paint. That leaves no seam where the visible part meets the hidden part, and drops the outlines, strands and cast shadows of the parts in front. When a peel redrew a part instead of uncovering it (a cropped jacket turned into a vest), the picture is kept and only the seams are cleaned;
+3. merges them back under one rule: **the parts, put back together, are the picture.** Every visible pixel goes to exactly one part and keeps the picture's own paint; an edit only ever paints what is out of sight (`autosplit_core/fillmerge.py`):
+   - the thin strips a split leaves between parts are handed out: each part takes back its own rim, and the line drawn between two parts goes to the one in front, so the part behind continues underneath it;
+   - what a loose mask left on the wrong part moves: strands of hair on a face, a jacket's outline and the shadow it casts on a shirt go to the part in front, which keeps them only as see-through as it takes to give the picture's pixel over the paint underneath. The shadow then travels with the part that casts it and the part behind is clean;
+   - the hidden paint is brought onto the picture's colours and eased onto the visible pixels where the two meet, and the character's outer edge gets the picture's own soft alpha;
+   - the node's report ends with the rest-pose check: how much of the character differs from the picture when the parts are drawn back in place, and how much no part covers (a piece no label asked for);
 4. applies the rigging conventions (`autosplit_core/rigfill.py`): limbs continue under the part they join, open garments get their own back layer (`jacket back`, `skirt back`), back hair and garment backs are painted in deep shadow, and the head is plain skin under the facial features.
 
-It writes `<body pass>_filled/` (the filled parts, same layout as a split) and `<body pass>_fill/` (the edits and their splits). It takes about a minute and a half on an RTX 4080 Super. `base_layer` is the rig's convention for what the base body wears. The same fill runs from a terminal with `python tools/run_fill.py --run <body run> --run <facial run> --source <picture>`.
+It writes `<body pass>_filled/` (the filled parts, same layout as a split) and `<body pass>_fill/` (the edits and their splits). It takes about a minute and a half on an RTX 4080 Super. `base_layer` is the rig's convention for what the base body wears. The same fill runs from a terminal with `python tools/run_fill.py --run <body run> --run <facial run> --source <picture>`, and `python tools/rest_check.py --source <picture> --run <body run> --run <facial run>` runs the rest-pose check on any pass. The facial pass is not rewritten by the fill, so the few pixels that still differ after it are the soft edges of the eyes, brows and lips.
 
 ### Measuring a change
 
@@ -150,7 +154,7 @@ The map file ties the tool's part names to the PSD's layer names (`tools/gt_maps
 
 ## Limitations
 
-- **The hidden-area fill is close but not yet at the rigger's level.** With the fill node (above), Salena scores Rig Match 0.684 against the hand-cut rig (0.470 without fill; 0.624 with hand-written prompts). On a second, more turned view of her that none of the rules were tuned on, it scores 0.671 (0.399 without fill). What is left is mostly the rig's own choices: the colour of the base layer, back hair longer than a front view shows, and the far arm behind the body. The old OpenCV fill is still in the orchestrator (`enable_inpainting`) but off by default, because it leaves grey smears.
+- **The hidden-area fill is close but not yet at the rigger's level.** With the fill node (above), Salena scores Rig Match 0.693 against the hand-cut rig (0.470 without fill; 0.624 with hand-written prompts). On a second, more turned view of her that none of the rules were tuned on, it scored 0.671 in October (0.399 without fill). What is left is mostly the rig's own choices: the colour of the base layer, back hair longer than a front view shows, and the far arm behind the body. The old OpenCV fill is still in the orchestrator (`enable_inpainting`) but off by default, because it leaves grey smears.
 - **One ground-truth character so far.** The numbers above are one character in two views (`salena_fa`, `salena_fa2`). More hand-cut rigs are needed before the draw-order weights and fill conventions can be trusted beyond her.
 - **Parts that contain a neighbour** (jacket with sleeves, skirt with sash) are kept as SAM 3 returns them; deciding which part owns the shared pixels is not done yet.
 - **Generate Skin is being rebuilt.** Its checkpoints were retired; the restyle path will move to Flux Klein.
