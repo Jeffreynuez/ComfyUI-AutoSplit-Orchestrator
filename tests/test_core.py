@@ -582,6 +582,82 @@ def test_fill_merge_closes_the_slit_a_short_peel_leaves():
     assert np.abs(sh[300, 555:566, :3].astype(int) - (200, 190, 160)).max() <= 6
 
 
+def test_extra_piece_is_named_after_its_neighbour_and_placed_by_depth():
+    from autosplit_core import extras
+    H, W = 200, 300
+    owner = np.full((H, W), -1, np.int32)
+    owner[20:180, 20:150] = 0                     # tunic
+    owner[20:180, 150:280] = 1                    # belt
+    owner[80:120, 100:150] = -1                   # a pouch nobody asked for, mostly on the tunic
+    free = np.zeros((H, W), bool)
+    free[80:120, 100:150] = True
+    free[5:8, 290:295] = True                     # a speck: too small to be a part
+    pieces = extras.find(owner, free, np.array([True, True]), min_px=100)
+    assert len(pieces) == 1 and pieces[0]["area"] == 40 * 50 and pieces[0]["box"] == (100, 80, 150, 120)
+    t = pieces[0]["touches"]
+    assert t[0] > t[1] > 0                        # touches the tunic most, the belt too
+    near = np.full((H, W), 0.5, np.float32)
+    assert extras.depth_votes(pieces[0], owner, near) == ([], [])
+    assert extras.position(pieces[0], [], []) == ("after", 0, "border")          # in front of the tunic
+    assert extras.position(pieces[0], [], [], under=[0, 1]) == ("before", 0, "skin")
+    near[80:120, 100:150] = 0.9                   # nearer than both
+    front, behind = extras.depth_votes(pieces[0], owner, near)
+    assert sorted(front) == [0, 1] and behind == []
+    assert extras.position(pieces[0], front, behind) == ("after", 1, "depth")
+    near[80:120, 100:150] = 0.1                   # farther than both
+    front, behind = extras.depth_votes(pieces[0], owner, near)
+    assert front == [] and extras.position(pieces[0], front, behind) == ("before", 0, "depth")
+
+
+def test_fill_merge_writes_an_unlabelled_piece_as_its_own_part():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, peel_img, shirt, jacket = _shirt_and_jacket()
+    src[440:520, 200:300] = (90, 60, 30)          # a pouch on the shirt: no label asked for it
+    root = tempfile.mkdtemp()
+    shirt_mask = rect(H, W, 84, 556, 84, 557) & ~rect(H, W, 436, 524, 196, 304)
+    body = _write_pass(os.path.join(root, "body"), W, H, [
+        ("shirt", shirt_mask, src), ("jacket", rect(H, W, 84, 556, 564, 956), src)])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("shirt", rect(H, W, 82, 558, 82, 878), peel_img)])
+    Image.fromarray(peel_img).save(os.path.join(root, "peel.png"))
+    plan = [{"image": os.path.join(root, "peel.png"), "run": run, "parts": {"shirt": ["shirt"]}}]
+    near = np.full((H, W), 0.4, np.float32)
+    near[436:524, 196:304] = 0.9                  # the depth map has the pouch nearer than the shirt
+    for depth, want in ((near, ["shirt", "shirt extra 1", "jacket"]), (1.0 - near, ["shirt extra 1", "shirt", "jacket"])):
+        out = os.path.join(root, "filled_%d" % int(depth[450, 250] * 10))
+        lines = []
+        fillmerge.merge([body], src, plan, out, log=lines.append, depth=depth)
+        with open(os.path.join(out, "parts_metadata.json")) as f:
+            meta = json.load(f)
+        assert meta["fill"]["extra_parts"] == ["shirt extra 1"] and meta["fill"]["unowned_px"] == 0
+        assert meta["fill"]["rest_pose"]["missing_px"] == 0 and meta["fill"]["rest_pose"]["differs_px"] == 0
+        assert [e["tag"] for e in sorted(meta["parts"], key=lambda e: e["draw_index"])] == want
+        assert [p.tag for p in back_to_front(load_pass(out))] == want
+        e = next(e for e in meta["parts"] if e["tag"] == "shirt extra 1")
+        assert "extra" in e["flags"] and e["extra"]["touches"] == ["shirt"] and e["extra"]["placed_by"] == "depth"
+        assert any("extra part: 'shirt extra 1'" in ln for ln in lines)
+        parts = {p.tag: p for p in load_pass(out)}
+        ex = _on_canvas(parts["shirt extra 1"], H, W)
+        assert (ex[445:515, 205:295, 3] == 255).all() and (ex[445:515, 205:295, :3] == (90, 60, 30)).all()
+        sh = _on_canvas(parts["shirt"], H, W)
+        if want[1] == "shirt extra 1":
+            # the pouch is in front: the shirt continues under it, from the peel
+            assert (sh[445:515, 205:295, 3] == 255).all()
+            assert np.abs(sh[445:515, 205:295, :3].astype(int) - shirt).max() <= 12
+        else:
+            assert (sh[445:515, 205:295, 3] == 0).all()
+    # switched off, the piece stays missing and is reported
+    out = os.path.join(root, "filled_off")
+    fillmerge.merge([body], src, plan, out, log=lambda s: None, extra_min=None)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    assert meta["fill"]["extra_parts"] == [] and meta["fill"]["unowned_regions"][0]["area_px"] > 7000
+    assert meta["fill"]["rest_pose"]["missing_px"] > 7000
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

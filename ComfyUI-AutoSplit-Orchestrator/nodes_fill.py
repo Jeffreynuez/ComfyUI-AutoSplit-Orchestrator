@@ -300,7 +300,7 @@ class AutoSplitFillKlein:
         with open(os.path.join(work, "plan.json"), "w", encoding="utf-8") as f:
             json.dump(plan, f, indent=1)
 
-        merge(runs, src, plan, out, plan_name="plan.json", log=log)
+        merge(runs, src, plan, out, plan_name="plan.json", log=log, depth=depth_map)
         pbar.update(1)
         log("done in %.0fs" % (time.time() - t0))
         log("  Output: %s" % out)

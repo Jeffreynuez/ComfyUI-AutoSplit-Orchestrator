@@ -23,6 +23,9 @@ hides it. This module merges that back into a split, under one rule:
               pixel over the paint underneath (front_marks, unmix); what a
               front part holds of the part behind comes back (back_marks).
               The character's outer edge gets the soft alpha of the picture.
+  extras      a piece of the character no label asked for (a belt pouch, a
+              neck) becomes a part of its own, named after the part it
+              touches most and placed in the draw order by depth (extras.py).
   fill        for each part named in the plan
                 hidden = peeled mask AND pixels owned by parts in front
               painted from the peel, brought onto the picture's colours and
@@ -87,9 +90,10 @@ try:
 except ImportError:  # pragma: no cover
     cv2 = None
 
-from . import checks, ownership, peel, rigfill
+from . import checks, extras, ownership, peel, rigfill
 from . import gaps as gapfill
-from .parts import back_to_front, load_pass
+from . import masks as M
+from .parts import Part, back_to_front, load_pass
 
 
 # lower-body garments and what sits on them at the waist
@@ -428,7 +432,7 @@ def _new_rec(H, W):
 
 def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.3,
           max_map_rmse=8.0, plan_name=None, log=print, gaps=True, hand_over=True,
-          min_fidelity=0.85, check=True):
+          min_fidelity=0.85, check=True, depth=None, extra_min=0.002):
     """Merge the peels and rules of `plan` into a copy of the body pass.
 
     runs        [body pass folder, facial pass folder]
@@ -450,6 +454,13 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 of the visible part redrew it; it is then not trusted to say
                 which pixels belong to the parts in front
     check       log how the parts, put back together, compare with the picture
+    depth       the depth map the split used (HxW or an IMAGE-like array, read
+                with the body pass's depth_near convention): places the extra
+                parts in the draw order
+    extra_min   a region of the character no part owns becomes a part of its
+                own (extras.py) when it is at least this share of the
+                character; a smaller one joins the part round it. None: no
+                extra parts, such regions stay missing
     Returns [(part, owned-away px, filled px, parts it is behind)]."""
     if isinstance(plan, str):
         plan_name = os.path.basename(plan)
@@ -477,7 +488,10 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
     part_of = {p.tag: p for p in order}
     # only the body pass is rewritten: its parts can be given pixels
     body_idx = [i for i, p in enumerate(order) if not p.facial]
-    is_body = np.array([not p.facial for p in order], bool)
+
+    def is_body():
+        return np.array([not p.facial for p in order], bool)
+
     silhouette = np.zeros((H, W), bool)
     for _, m in btf:
         silhouette |= m
@@ -612,6 +626,18 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                         same |= wide[c][ys, xs] & _shadowy(ls, lp) & (ls[:, 0] >= 0.55 * lp[:, 0])
                         owner[c][ys[same], xs[same]] = i
                         gap_px[tag] = gap_px.get(tag, 0) + int(same.sum())
+            if step.get("claim_unowned") and not no_own:
+                # the wider regions no part owns, inside the peeled shape (a
+                # neck no label asked for): the part takes them as they are
+                # in the picture, where they join it
+                claim = np.zeros((H, W), bool)
+                claim[c] = unowned(c) & Ac & ~P[c]
+                if claim.any():
+                    region, _ = ownership.hidden_candidates(btf, tag, box=box, owner=owner)
+                    claim &= keep_islands((A & region & ~P) | claim, P, A.sum(), min_island, reach=px(3, 2))
+                    if claim.any():
+                        owner[claim] = i
+                        claimed[tag] = claimed.get(tag, 0) + int(claim.sum())
             jobs.append({"step": step, "tag": tag, "box": box, "Ac": Ac, "paint": paint, "how": how,
                          "image": os.path.basename(step["image"])})
     if strips is not None:
@@ -621,6 +647,108 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             gap_px[btf[i][0]] = gap_px.get(btf[i][0], 0) + n
         log("gaps: %d px of thin unowned strips handed to %d parts%s" % (
             sum(gap_px.values()), len(gap_px), " (inked art)" if inked else ""))
+
+    # ---- pieces no label asked for ------------------------------------------
+    # small leftovers (specks, strips out of reach) join the part round them;
+    # a larger region becomes a part of its own, named after the part it
+    # touches most and placed in the draw order by depth
+    left, extra_tags = [], []
+    if gaps and not no_own:
+        big = max(16, int((extra_min or 0.0005) * sil.sum()))
+        got, left = gapfill.absorb_small(owner, unowned(), body_idx, big)
+        for i, n in got.items():
+            gap_px[btf[i][0]] = gap_px.get(btf[i][0], 0) + n
+        if extra_min:
+            near = None
+            if depth is not None:
+                near = M.nearness(depth, meta.get("depth_near", "bright"))
+                if near.shape != (H, W):
+                    near = M.resize_to(near, (H, W))
+            prefix = meta.get("character") or "part"
+            # the character's skin colour, off the head: bare skin showing
+            # between clothes belongs behind them
+            skin_lab = None
+            heads = [q.tag for q in order if not q.facial and peel.category(q.tag) == "body"
+                     and any(w in peel._words(q.tag) for w in peel.HEAD_WORDS)]
+            if heads and own_of(heads[0]).any():
+                skin_lab = np.median(rgb_to_lab(src_rgb[own_of(heads[0])]), axis=0)
+            seq = [q for q in order if not q.facial]
+            if any(q.draw_index is None for q in seq):
+                # an old pass without a draw index: number the body parts as they are drawn
+                for k, q in enumerate(seq):
+                    q.draw_index = q.meta["draw_index"] = k
+                    if q.tag in entries:
+                        entries[q.tag]["draw_index"] = k
+            pieces = extras.find(owner, unowned(), is_body(), big, reach=px(3, 2))
+            for n_piece, piece in enumerate(pieces):
+                if not piece["touches"]:
+                    continue                      # nothing next to it: not part of the character
+                front, behind = extras.depth_votes(piece, owner, near, band=px(8, 3))
+                under = []
+                if peel.is_bare(src_rgb, piece["mask"], skin_lab):
+                    under = [j for j in piece["touches"] if peel.category(order[j].tag) == "garment"]
+                side, at, how = extras.position(piece, front, behind, under)
+                main = order[max(piece["touches"], key=piece["touches"].get)].tag
+                k = 1
+                while "%s extra %d" % (main, k) in names_idx:
+                    k += 1
+                tag = "%s extra %d" % (main, k)
+                # its place among the body parts, and everything from there on moves up one
+                di = order[at].draw_index + (1 if side == "after" else 0)
+                for q in order:
+                    if not q.facial and q.draw_index is not None and q.draw_index >= di:
+                        q.draw_index += 1
+                        q.meta["draw_index"] = q.draw_index
+                for e in meta["parts"]:
+                    if e.get("draw_index") is not None and e["draw_index"] >= di:
+                        e["draw_index"] += 1
+                x0, y0, x1, y1 = piece["box"]
+                rgba = np.zeros((y1 - y0, x1 - x0, 4), np.uint8)
+                m = piece["mask"][y0:y1, x0:x1]
+                rgba[m, :3] = src_rgb[y0:y1, x0:x1][m]
+                rgba[m, 3] = 255
+                order_tags = [q.tag for q in order]
+                info = {"touches": [order[j].tag for j in sorted(piece["touches"], key=piece["touches"].get,
+                                                                  reverse=True)],
+                        "in_front_of": [order[j].tag for j in front], "behind": [order[j].tag for j in behind],
+                        "placed_by": how}
+                entry = {"tag": tag, "source_part": None, "file": "%s_%s.png" % (prefix, "_".join(tag.lower().split())),
+                         "mask_file": None, "mask_type": None, "xyxy": [x0, y0, x1, y1],
+                         "xyxy_full": [x0, y0, x1, y1], "draw_index": di, "passthrough": False,
+                         "area_px": piece["area"], "flags": ["extra"], "in_front_of": info["in_front_of"],
+                         "extra": info}
+                meta["parts"].append(entry)
+                entries[tag] = entry
+                part = Part(tag, rgba, x0, y0, 0, False, dict(entry, _schema=2))
+                # the draw order with the new part in it, and the owner map on the new indices
+                old = [q.tag for q in order]
+                order[:] = back_to_front(order + [part])
+                new_i = {q.tag: i for i, q in enumerate(order)}
+                lut = np.array([-1] + [new_i[t] for t in old], np.int32)
+                owner[...] = lut[owner + 1]
+                for later in pieces[n_piece + 1:]:      # their neighbours, on the new indices
+                    later["touches"] = {int(lut[j + 1]): c for j, c in later["touches"].items()}
+                masks = dict(btf)
+                masks[tag] = piece["mask"]
+                btf[:] = [(q.tag, masks[q.tag]) for q in order]
+                names_idx.clear()
+                names_idx.update(new_i)
+                part_of[tag] = part
+                body_idx[:] = [i for i, q in enumerate(order) if not q.facial]
+                owner[piece["mask"]] = new_i[tag]
+                owned0[tag] = piece["area"]
+                extra_tags.append(tag)
+                log("extra part: '%s', %d px at x %d-%d, y %d-%d (no label found it); %s" % (
+                    tag, piece["area"], x0, x1, y0, y1,
+                    ("in front of " + ", ".join(info["in_front_of"])) if front and how == "depth" else
+                    ("behind " + ", ".join(info["behind"])) if behind and how == "depth" else
+                    ("bare skin, behind " + order_tags[at]) if how == "skin" else "in front of " + main))
+            n_body = sum(1 for e in meta["parts"] if e.get("draw_index") is not None)
+            for e in meta["parts"]:
+                if e.get("draw_index") is not None:
+                    e["z_order"] = n_body - 1 - e["draw_index"]
+            left = [(int(a.sum()),) + ownership.bbox(a) for a in
+                    (q["mask"] for q in extras.find(owner, unowned(), is_body(), big))]
 
     # ---- hidden paint -------------------------------------------------------
     added = {}
@@ -641,7 +769,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 if hand_over and not no_own and fid >= min_fidelity:
                     # a loose mask cuts both ways: what the parts in front
                     # hold of this part comes back to it...
-                    res = back_marks(src_rgb[c], paint, de, P[c], Ac, owner[c], i, takers=is_body,
+                    res = back_marks(src_rgb[c], paint, de, P[c], Ac, owner[c], i, takers=is_body(),
                                      reach=px(10, 3))
                     if res is not None:
                         mine, veiled = res
@@ -652,7 +780,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                         P = own_of(tag) & ~shade
                     # ...and what they left on this part (strands,
                     # outlines, their contact shadow) goes to them
-                    res = front_marks(src_rgb[c], paint, de, P[c], Ac, owner[c], i, takers=is_body,
+                    res = front_marks(src_rgb[c], paint, de, P[c], Ac, owner[c], i, takers=is_body(),
                                       band=px(3), shadow_reach=px(40, 6), grow=px(40, 8),
                                       inside=px(8, 2))
                     if res is not None:
@@ -744,18 +872,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         rec["behind"] |= set(front)
         rec["sources"].append(job["image"])
 
-    # small leftovers (specks, strips out of reach) join the part round them;
-    # what is still unowned after that is a piece of the character no label
-    # asked for
-    left = []
-    if gaps and not no_own:
-        got, left = gapfill.absorb_small(owner, unowned(), body_idx, max(16, int(0.0005 * sil.sum())))
-        for i, n in got.items():
-            gap_px[btf[i][0]] = gap_px.get(btf[i][0], 0) + n
-        for area, x0, y0, x1, y1 in left[:5]:
-            if area >= 0.002 * sil.sum():
-                log("unowned: %d px at x %d-%d, y %d-%d belong to no part (no label found them)" % (
-                    area, x0, x1, y0, y1))
+    for area, x0, y0, x1, y1 in left[:5]:
+        log("unowned: %d px at x %d-%d, y %d-%d belong to no part (no label found them)" % (
+            area, x0, x1, y0, y1))
 
     # rule-based fills: a part continues inside the closed outline of a group
     # (back hair behind the head: inside the outline of all the hair), painted
@@ -976,7 +1095,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         own = own_of(tag)
         rec = added.get(tag)
         lost = int(full.sum()) - owned0[tag] if not no_own else 0
-        if rec is None and (own == full).all():
+        if rec is None and (own == full).all() and tag not in extra_tags:
             return None  # untouched
         canvas = np.zeros((H, W, 4), np.uint8)
         if no_own:
@@ -1142,6 +1261,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
     meta["fill"] = {"plan": plan_name, "owned": not no_own, "colour_match": not raw_colour,
                     "mode": "full_masks" if no_own else "exact_rest_pose", "inked": inked,
                     "gap_px": int(sum(gap_px.values())), "given_px": int(sum(handed.values())),
+                    "extra_parts": extra_tags,
                     "unowned_px": int(sum(a_ for a_, *_ in left)),
                     "unowned_regions": [{"area_px": a_, "xyxy": [x0, y0, x1, y1]}
                                         for a_, x0, y0, x1, y1 in left[:8]]}

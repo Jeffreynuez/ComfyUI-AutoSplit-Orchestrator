@@ -14,7 +14,7 @@ together are the picture. It writes a copy of the body pass (schema 2) for
 evaluate.py and wiggle.py and prints the rest-pose check.
 
     python tools/peel_merge.py --run <body pass> [--run <facial pass>] --source <picture> \
-        --plan plan.json --out <new body pass folder>
+        --plan plan.json --out <new body pass folder> [--depth <depth map>]
 """
 import argparse
 import os
@@ -50,10 +50,21 @@ def main():
     ap.add_argument("--min-fidelity", type=float, default=0.85,
                     help="below this share of agreement with the picture a peel counts as a redraw"
                          " and is not trusted to say what belongs to the parts in front")
+    ap.add_argument("--depth", help="the depth map the split used (an image): places the extra parts"
+                                    " in the draw order")
+    ap.add_argument("--no-extras", action="store_true",
+                    help="leave the pieces of the character no label asked for out, instead of writing"
+                         " each as a part of its own")
     args = ap.parse_args()
+    depth = None
+    if args.depth:
+        import numpy as np
+        from PIL import Image
+        depth = np.asarray(Image.open(args.depth).convert("L"), np.float32) / 255.0
     merge(args.run, args.source, args.plan, args.out, no_own=args.no_own, raw_colour=args.raw_colour,
           min_island=args.min_island, max_map_rmse=args.max_map_rmse, gaps=not args.no_gaps,
-          hand_over=not args.no_hand_over, min_fidelity=args.min_fidelity)
+          hand_over=not args.no_hand_over, min_fidelity=args.min_fidelity, depth=depth,
+          extra_min=None if args.no_extras else 0.002)
 
 
 if __name__ == "__main__":
