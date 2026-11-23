@@ -15,7 +15,14 @@ picture) and the facial one (fed by Head Crop + Upscale), then adds:
 
 in a group "Hidden-Area Fill (Klein peels + rig rules)". Right-click the
 group title (or use a group muter) to bypass it. --bypass saves it bypassed.
-Without --out the file is rewritten after a .bak copy is made.
+Without --out the file is rewritten after a .bak copy is made (.2.bak, .3.bak
+... when that name is taken; an earlier backup is never written over).
+
+    python tools/add_fill_group.py <workflow.json> --update
+
+brings a fill node saved by an older version (Klein 4B / 9B inputs) up to the
+current inputs: FLUX 3 Klein by default, Flux.2 Klein 4B kept as it was set,
+the base layer, seed and megapixels kept. The node's wires are not touched.
 """
 import argparse
 import json
@@ -27,15 +34,18 @@ FILL = "AutoSplitFillKlein"
 GROUP_TITLE = "Hidden-Area Fill (Klein peels + rig rules) - right-click title to Bypass/Enable"
 
 WIDGETS = [  # in INPUT_TYPES order (widgets only)
-    "Flux2\\flux-2-klein-4b-fp8.safetensors",
-    "qwen_3_4b_fp8_mixed.safetensors",
-    "Flux2\\flux-2-klein-9b-kv-fp8.safetensors",
-    "qwen_3_8b_fp8mixed.safetensors",
-    "Flux2\\flux2-vae.safetensors",
-    "a simple plain sports top and simple plain briefs",
+    "FLUX 3 Klein",                                         # edit_model
+    "flux3\\flux3-image-klein-int8-convrot.safetensors",    # flux3_model
+    "qwen3vl_4b_int8_convrot.safetensors",                  # flux3_text_encoder
+    "Flux2\\flux-2-klein-4b-fp8.safetensors",               # klein_4b
+    "qwen_3_4b_fp8_mixed.safetensors",                      # klein_4b_text_encoder
+    "Flux2\\flux2-vae.safetensors",                         # edit_vae
+    "a simple plain sports top and simple plain briefs",    # base_layer
     7,      # edit_seed
-    4,      # steps
+    0,      # steps (0 = the model's own)
     1.5,    # megapixels
+    1,      # retries
+    True,   # build_torso
 ]
 
 
@@ -135,24 +145,64 @@ def add_fill_group(wf, bypass=False):
     return fid
 
 
+def backup(path):
+    """Copy the file to <path>.bak, or <path>.2.bak, .3.bak ... when that
+    name is taken: an earlier backup is never written over."""
+    bak, n = path + ".bak", 1
+    while os.path.exists(bak):
+        n += 1
+        bak = "%s.%d.bak" % (path, n)
+    shutil.copy2(path, bak)
+    return bak
+
+
+def update_fill_nodes(wf):
+    """Bring fill nodes saved with the Klein 4B / 9B inputs (nine widget
+    values) up to the current ones. Returns the ids of the nodes changed."""
+    changed = []
+    for n in wf["nodes"]:
+        if n["type"] != FILL:
+            continue
+        old = list(n.get("widgets_values") or [])
+        if len(old) == len(WIDGETS) and old[0] in ("FLUX 3 Klein", "Flux.2 Klein 4B"):
+            continue                                # already current
+        new = list(WIDGETS)
+        if len(old) == 9:
+            # klein_4b, its text encoder, klein_9b, its text encoder, vae,
+            # base_layer, edit_seed, steps, megapixels
+            new[3], new[4], new[5], new[6], new[7], new[9] = old[0], old[1], old[4], old[5], old[6], old[8]
+        n["widgets_values"] = new
+        changed.append(n["id"])
+    return changed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workflow")
     ap.add_argument("--out")
     ap.add_argument("--bypass", action="store_true", help="save the new group bypassed")
+    ap.add_argument("--update", action="store_true",
+                    help="update the fill node(s) already in the workflow instead of adding one")
     args = ap.parse_args()
     with open(args.workflow, encoding="utf-8") as f:
         wf = json.load(f)
     if "nodes" not in wf:
         sys.exit("not a UI-format workflow (no 'nodes'); API-format files have no groups")
-    fid = add_fill_group(wf, args.bypass)
+    if args.update:
+        ids = update_fill_nodes(wf)
+        if not ids:
+            sys.exit("nothing to update: no Auto-Split Fill node with the older inputs in this workflow")
+        msg = "updated node%s %s (Auto-Split Fill) to the current inputs" % (
+            "s" if len(ids) > 1 else "", ", ".join(str(i) for i in ids))
+    else:
+        msg = "added node %d (Auto-Split Fill) in its own group" % add_fill_group(wf, args.bypass)
     out = args.out or args.workflow
     if out == args.workflow:
-        shutil.copy2(args.workflow, args.workflow + ".bak")
+        msg += " (the file as it was: %s)" % os.path.basename(backup(args.workflow))
     with open(out, "w", encoding="utf-8") as f:
         json.dump(wf, f, indent=2)
-    print("added node %d (Auto-Split Fill) in its own group -> %s" % (fid, os.path.abspath(out)))
+    print("%s -> %s" % (msg, os.path.abspath(out)))
 
 
 if __name__ == "__main__":

@@ -53,12 +53,17 @@ def test_colour_map_undoes_a_global_shift_and_ignores_changed_pixels():
 
 
 def test_peel_workflow_wires_edit_into_a_full_size_split():
-    job = {"name": "garment_skirt", "prompt": "Remove the green sash ...", "model": "9b",
+    job = {"name": "garment_skirt", "prompt": "Remove the green sash ...",
            "sam_labels": ["skirt", "green skirt"]}
     tmpl = peel_plan._template_nodes(peel_plan.DEFAULT_TEMPLATE)
     wf = peel_plan.peel_workflow(job, "picture.png", "autosplit_fill/t", tmpl)
     assert wf["1"]["inputs"]["image"] == "picture.png"
-    assert "9b" in wf["3"]["inputs"]["unet_name"]
+    # FLUX 3 Klein unless asked otherwise, each model with its own text encoder type and steps
+    assert "flux3" in wf["3"]["inputs"]["unet_name"] and wf["4"]["inputs"]["type"] == "flux3"
+    assert wf["13"]["inputs"]["steps"] == 16
+    wf4 = peel_plan.peel_workflow(job, "picture.png", "autosplit_fill/t", tmpl, model="4b")
+    assert "klein-4b" in wf4["3"]["inputs"]["unet_name"] and wf4["4"]["inputs"]["type"] == "flux2"
+    assert wf4["13"]["inputs"]["steps"] == 4
     assert wf["41"]["inputs"]["image"] == ["14", 0]                      # edit, scaled back
     assert wf["41"]["inputs"]["width"] == ["40", 0] and wf["40"]["inputs"]["image"] == ["1", 0]
     o = wf["45"]["inputs"]
@@ -96,6 +101,26 @@ def test_add_fill_group_wires_the_fill_to_the_split():
     assert by_id[fill["inputs"][3]["link"]][0] in next(n for n in wf["nodes"] if n["id"] == 15)["outputs"][0]["links"]
     g = wf["groups"][-1]
     assert g["bounding"][1] + g["bounding"][3] <= -500 + 1         # above the old groups
+    assert fill["widgets_values"][0] == "FLUX 3 Klein" and len(fill["widgets_values"]) == 12
+    # a node saved with the older Klein 4B / 9B inputs is brought up to date, keeping what still applies
+    assert add_fill_group.update_fill_nodes(wf) == []              # already current
+    fill["widgets_values"] = ["Flux2\\my-4b.safetensors", "my_qwen.safetensors", "Flux2\\9b.safetensors",
+                              "qwen8.safetensors", "Flux2\\flux2-vae.safetensors", "a red swimsuit", 11, 4, 2.0]
+    assert add_fill_group.update_fill_nodes(wf) == [fid]
+    v = fill["widgets_values"]
+    assert v[0] == "FLUX 3 Klein" and "flux3" in v[1] and v[3] == "Flux2\\my-4b.safetensors"
+    assert v[4] == "my_qwen.safetensors" and v[6] == "a red swimsuit" and v[7] == 11
+    assert v[8] == 0 and v[9] == 2.0 and v[10] == 1 and v[11] is True and "9b" not in " ".join(map(str, v))
+    # a backup never writes over an earlier one
+    import tempfile
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "wf.json")
+    for text in ("one", "two", "three"):
+        with open(f, "w") as fh:
+            fh.write(text)
+        add_fill_group.backup(f)
+    assert sorted(os.listdir(d)) == ["wf.json", "wf.json.2.bak", "wf.json.3.bak", "wf.json.bak"]
+    assert open(f + ".bak").read() == "one" and open(f + ".3.bak").read() == "three"
 
 
 if __name__ == "__main__":

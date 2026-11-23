@@ -122,15 +122,24 @@ def nearest_source(src, target, inset=0):
     return sy[k] + y0, sx[k] + x0
 
 
-def nearest_colours(rgb, src, target, inset=6):
+def nearest_colours(rgb, src, target, inset=6, smooth=0):
     """Colours for `target` pixels copied from the nearest `src` pixel, taken a
     few pixels inside the source so edge lines and cast shadows are not
-    smeared across the fill. Returns an (N, 3) uint8 array in target order."""
+    smeared across the fill. With `smooth` (an odd window size) the colours
+    are read off a median-filtered copy, so a thin line crossing the source
+    where the fill starts (the chin's shadow line on a neck) is not drawn out
+    into stripes. Returns an (N, 3) uint8 array in target order."""
     if not target.any():
         return np.zeros((0, 3), np.uint8)
     near = nearest_source(src, target, inset)
     if near is None:
         return np.zeros((int(target.sum()), 3), np.uint8)
+    if smooth and smooth >= 3:
+        k = int(smooth) | 1
+        y0, y1 = max(0, int(near[0].min()) - k), int(near[0].max()) + k + 1
+        x0, x1 = max(0, int(near[1].min()) - k), int(near[1].max()) + k + 1
+        med = cv2.medianBlur(np.ascontiguousarray(rgb[y0:y1, x0:x1]), k)
+        return med[near[0] - y0, near[1] - x0]
     return rgb[near[0], near[1]]
 
 

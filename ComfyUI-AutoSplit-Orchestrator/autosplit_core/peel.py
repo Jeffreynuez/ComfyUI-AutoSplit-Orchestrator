@@ -8,9 +8,13 @@ and writes their instructions from the part labels, the draw order and the
 pixels, with nothing written for a particular character:
 
   base body   bare body parts (visible pixels look like skin) covered by
-              clothes: one edit removes all those clothes and leaves the body
-              in a plain top and briefs (the usual rig convention for a base
-              body; set it with base_layer)
+              clothes: one edit removes what the character wears below the
+              head and leaves the body in a plain top and briefs (the usual
+              rig convention for a base body; set it with base_layer)
+  torso       a split of a clothed character often has no torso at all (no
+              label finds one under a tunic). The base-body edit shows it, so
+              the same job builds it as a new part: the visible neck and
+              chest, continued under the clothes
   garment     a garment covered by other parts: remove what covers it
   head        a face/head covered by hair: remove the hair
   hair rule   back hair is filled by rule, not by an edit (generated back
@@ -31,9 +35,17 @@ What the edit models taught us (Salena FA, Oct 2026):
   - "plain underwear" alone gives a topless body, so the base layer names a
     top and briefs;
   - left/right confuses them (anatomical vs viewer), so limbs are always
-    removed in pairs ("both of the character's hands");
-  - removing arms from in front of a jacket needs the 9B model and the
-    "as if the character had no arms ... sleeveless vest" wording;
+    removed in pairs ("both of the character's hands"). FLUX 3 Klein reads
+    "the right boot" as the boot on the viewer's right, so a left and a right
+    garment that both need a peel share one edit ("both brown boots ...
+    both cream socks");
+  - removing arms from in front of a jacket needs the "as if the character
+    had no arms ... sleeveless vest" wording (Klein 4B ignores it, FLUX 3
+    Klein follows it);
+  - an edit may draw a garment the split then knows by another name (an
+    "under shirt" comes back as a "tank top"), so each peel is also split
+    with a few plain names for that kind of garment, and the part is found
+    among the shapes by where it lies (autosplit_core/peelcheck.py);
   - removing a skirt from under a cropped jacket makes the jacket grow, so an
     upper garment is never peeled from under a lower one.
 
@@ -65,7 +77,7 @@ BODY_WORDS = ("torso", "chest", "body", "waist", "hip", "neck", "shoulder", "arm
               "head", "ear")
 HEAD_WORDS = ("face", "head")
 LIMB_WORDS = ("arm", "hand", "finger", "leg", "foot", "feet")
-BIG_LIMB_WORDS = ("arm", "leg")          # removing these needs the 9B model
+BIG_LIMB_WORDS = ("arm", "leg")          # removing these is the hard kind of edit
 LIMB_PLURAL = {"arm": "arms", "hand": "hands", "finger": "hands", "leg": "legs", "foot": "feet",
                "feet": "feet"}
 UPPER_WORDS = ("jacket", "coat", "shirt", "top", "vest", "hoodie", "sweater", "blouse", "cardigan",
@@ -74,6 +86,19 @@ LOWER_WORDS = ("skirt", "pant", "trouser", "short", "kilt", "legging")
 WRAP_WORDS = ("jacket", "coat", "cardigan", "vest", "hoodie", "cape", "cloak", "robe", "dress",
               "skirt", "kilt")
 TORSO_WORDS = ("torso", "chest", "body", "hip", "pelvis", "waist")
+NEW_TORSO = "torso"       # the part built from the base-body edit when the split has none
+# plain names an edit's garment may come back under, by kind: the peel is
+# split with these too, and the part is picked among the shapes by position
+ALSO_CALLED = (
+    (UPPER_WORDS, ("shirt", "top", "tank top", "crop top", "vest", "jacket")),
+    (LOWER_WORDS, ("skirt", "shorts", "pants")),
+    (("sock", "stocking", "legging", "tight", "warmer"), ("sock", "stocking")),
+    (("boot", "shoe"), ("boot", "shoe")),
+    (("glove",), ("glove",)),
+    (("scarf", "collar", "tie", "necklace"), ("scarf", "collar")),
+    (("belt", "sash", "band", "strap"), ("belt", "strap", "sash")),
+    (("hat", "cap", "hood", "helmet"), ("hat",)),
+)
 # how far a part continues under the part it joins, as a share of its own
 # thickness (read off the Salena FA rig; see autosplit_core/rigfill.py)
 UNDERLAP = {"leg": 0.6, "arm": 0.35, "neck": 0.5}
@@ -230,6 +255,15 @@ def _has(tag, words):
     return any(hit(w, k) for w in _words(tag) for k in words)
 
 
+def also_called(tag, given=()):
+    """Plain names for the kind of garment `tag` is, without the ones in `given`."""
+    out = []
+    for words, names in ALSO_CALLED:
+        if _has(tag, words):
+            out += [n for n in names if n not in given and n not in out]
+    return out
+
+
 def join_names(names):
     """Merge left/right pairs into a plural and join with commas + 'and'."""
     names = list(dict.fromkeys(names))
@@ -262,6 +296,40 @@ def is_bare(rgb, mask, skin_lab, max_de=38.0, min_share=0.4):
     return bool(np.median(de) < max_de or (de < 25).mean() >= min_share)
 
 
+def skin_tones(rgb, masks, min_share=0.01, min_l=60.0):
+    """The colours bare skin has in this picture, lit and in shadow: the main
+    colours of the bare body parts (each one's colours holding at least
+    `min_share` of it), without the dark ones (outlines). Returns an (N, 3)
+    array in OpenCV Lab, empty when there is nothing to read them from."""
+    out = []
+    for m in masks:
+        px = rgb[m]
+        if len(px) < 200:
+            continue
+        q = (px >> 4).astype(np.int32)
+        key = (q[:, 0] << 8) | (q[:, 1] << 4) | q[:, 2]
+        ids, cnt = np.unique(key, return_counts=True)
+        for i in np.argsort(-cnt)[:12]:
+            if cnt[i] < min_share * len(px):
+                break
+            col = np.median(px[key == ids[i]], axis=0).astype(np.uint8)
+            lab = cv2.cvtColor(col.reshape(1, 1, 3), cv2.COLOR_RGB2LAB).reshape(3).astype(np.float32)
+            if lab[0] >= min_l:
+                out.append(lab)
+    return np.array(out, np.float32).reshape(-1, 3)
+
+
+def skin_like(rgb_pixels, tones, max_de=18.0):
+    """Per pixel of an (N, 3) array: within `max_de` (Lab) of one of the skin tones."""
+    if len(tones) == 0 or len(rgb_pixels) == 0:
+        return np.zeros(len(rgb_pixels), bool)
+    lab = cv2.cvtColor(rgb_pixels.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+    best = np.full(len(lab), np.inf, np.float32)
+    for t in tones:                       # a few dozen tones: a loop keeps the memory flat
+        np.minimum(best, np.linalg.norm(lab - t, axis=1), out=best)
+    return best < max_de
+
+
 def coverers(btf, owner, vis, i, expand=0.25, touch_frac=0.02, min_px=300):
     """Parts drawn in front of part i that cover where it could continue and
     touch what is visible of it."""
@@ -290,36 +358,54 @@ NO_ARMS = ("Remove both of the character's arms completely, from the shoulders d
            " the sleeves, cuffs and hands, as if the character had no arms.")
 
 
-def garment_prompt(target, front, limbs, arms_off):
+def garment_prompt(target, front, limbs, arms_off, plural=False):
     """The edit instruction for a garment peel.
 
-    target    'the green skirt'
+    target    'the green skirt' ('both cream socks' with plural=True)
     front     garments / hair in front of it (already described)
     limbs     body limb tags in front of it
     arms_off  the target is an upper garment behind the arms: use the
-              'no arms, sleeveless vest' wording that the 9B model follows"""
+              'no arms, sleeveless vest' wording (FLUX 3 Klein follows it)"""
     if arms_off:
         head = ("Remove %s from this picture. " % join_names(front)) if front else ""
         return (head + NO_ARMS + " Show %s as a sleeveless vest, so its whole front and both sides"
                 " are visible and complete." % target) + KEEP
     parts = []
     if front:
-        parts.append("Remove %s that %s over %s" % (join_names(front), "lies" if len(front) == 1 else "lie",
-                                                   target))
+        removed = join_names(front)
+        one = len(front) == 1 or " and " not in removed and not removed.startswith("both ")
+        parts.append("Remove %s that %s over %s" % (removed, "lies" if one else "lie", target))
     if limbs:
         parts.append(("remove " if parts else "Remove ") + limbs_phrase(limbs))
-    return (" and ".join(parts) + ", so that %s is fully visible and complete." % target) + KEEP
+    return (" and ".join(parts) + ", so that %s %s fully visible and complete." % (
+        target, "are" if plural else "is")) + KEEP
 
 
-def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_peels=True):
+def _side(tag):
+    """'left' or 'right' when the label names a side, else None."""
+    return next((w for w in _words(tag) if w in ("left", "right")), None)
+
+
+def _unsided(tag):
+    """The label without its side: 'right sock' -> 'sock'."""
+    return " ".join(w for w in _words(readable(tag)) if w not in ("left", "right"))
+
+
+def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_peels=True,
+         build_torso=True):
     """Peel jobs for a split.
 
     btf     [(tag, mask)] back to front, full-picture masks
     rgb     the picture (HxWx3 uint8)
     facial  tags of the facial pass (never peel targets)
-    Returns a list of jobs: {name, kind, prompt, model, sam_labels, parts,
-    anchors?, colour?} plus rule entries ({"hull": ...}) in tools/peel_merge.py
-    plan format (paths are added by the caller)."""
+    build_torso  when the split has no torso, build one from the base-body
+            edit (a new part, see NEW_TORSO)
+    Returns a list of jobs: {name, kind, prompt, sam_labels, parts, targets,
+    removes, anchors?, colour?, new_parts?, hard?} plus rule entries
+    ({"hull": ...}) in tools/peel_merge.py plan format (paths are added by
+    the caller). `sam_labels` is what the edit is split with; `parts` says
+    which of those labels are each target's own (the others only count when
+    they lie on the part)."""
     owner, names = ownership.owner_map(btf)
     vis = {n: owner == i for i, n in enumerate(names)}
     cats = {n: ("facial" if n in facial else category(n)) for n in names}
@@ -350,15 +436,38 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     for n in bare:
         clothes += [c for c in cov[n] if cats[c] == "garment"]
     clothes = list(dict.fromkeys(clothes))
+    if clothes:
+        # a belt or a strap over a garment that goes has to go with it (and
+        # whatever lies over that)...
+        for g in clothes:                   # grows while it is walked
+            clothes += [c for c in cov.get(g, {}) if cats[c] == "garment" and c not in clothes]
+        # ...and so does the rest of what the character wears below the
+        # head: a base body is the body without its clothes, and an edit
+        # asked to keep a belt on a bare waist does odd things. (Only labels
+        # known to be clothing: an unknown one may be a tail.)
+        chin = max([ownership.bbox(vis[h])[3] for h in heads if vis[h].any()], default=0)
+        for n in names:
+            if cats[n] == "garment" and n not in clothes and _has(n, GARMENT_WORDS) and vis[n].any():
+                if np.nonzero(vis[n])[0].mean() > chin:
+                    clothes.append(n)
     bare = [n for n in bare if any(cats[c] == "garment" for c in cov[n])]
+    new_parts = {}
     if bare and clothes:
         parts = {n: [n] for n in bare}
         sam = list(bare)
         torso = [n for n in bare if any(w in _words(n) for w in ("torso", "chest", "body"))]
+        under = ["underwear", "sports top", "bra", "briefs", "bikini bottom"]
+        has_neck = any(cats[n] == "body" and "neck" in _words(n) for n in names)
         if torso:
-            extra = ["underwear", "sports top", "bra", "briefs", "bikini bottom", "neck"]
+            extra = under + ([] if has_neck else ["neck"])
             parts[torso[0]] = [torso[0]] + extra
             sam += extra
+        elif build_torso and not any(cats[n] == "body" and _has(n, TORSO_WORDS) for n in names):
+            # no torso in the split: the edit shows one, so it becomes a part
+            labels = ["torso", "chest"] + ([] if has_neck else ["neck"]) + under
+            parts[NEW_TORSO] = labels
+            sam += labels
+            new_parts[NEW_TORSO] = {"category": "body"}
         # a limb is not filled into its own hand / foot (same side)
         exclude = {}
         for n in bare:
@@ -376,14 +485,15 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                        " position, size, proportions, face, hair, skin tone, line style and flat"
                        " cartoon shading, and the same plain background."
                        % (join_names([desc[c] for c in clothes]), base_layer)),
-            "model": "4b", "sam_labels": sam, "parts": parts, "claim_unowned": True,
+"sam_labels": sam, "parts": parts, "claim_unowned": True,
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",
-            "targets": bare, "removes": clothes,
+            "targets": bare + list(new_parts), "removes": clothes, "new_parts": new_parts,
         })
 
     # 2. garments covered by other parts
     if garment_peels:
+        specs = []
         for n in names:
             if cats[n] != "garment" or hidden.get(n, 0) < min_hidden:
                 continue
@@ -397,15 +507,33 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             cloth = [shade_apart(desc[c], desc[n], light[c], light[n])
                      for c in front if c not in limbs and cats[c] in ("garment", "hair")]
             arms_off = upper and any(limb_word(c) == "arm" for c in limbs)
-            big = any(limb_word(c) in BIG_LIMB_WORDS for c in limbs)
-            word = re.sub(r"\W+", "_", n.strip().lower())
             labels = list(dict.fromkeys([n, readable(n), desc[n][4:]] + (["vest"] if arms_off else [])))
+            specs.append({"tags": [n], "front": front, "limbs": limbs, "cloth": cloth, "arms_off": arms_off,
+                          "parts": {n: labels}, "sam": labels + also_called(n, labels)})
+        # a left and a right garment of the same kind share one edit: an edit
+        # model reads "the right boot" as the one on the viewer's right
+        for a_ in list(specs):
+            for b_ in specs:
+                if (a_ is not b_ and a_ in specs and len(a_["tags"]) == len(b_["tags"]) == 1
+                        and not a_["arms_off"] and not b_["arms_off"]
+                        and {_side(a_["tags"][0]), _side(b_["tags"][0])} == {"left", "right"}
+                        and _unsided(a_["tags"][0]) == _unsided(b_["tags"][0])):
+                    for k in ("tags", "front", "limbs", "cloth", "sam"):
+                        a_[k] = list(dict.fromkeys(a_[k] + b_[k]))
+                    a_["parts"].update(b_["parts"])
+                    specs.remove(b_)
+                    break
+        for sp in specs:
+            n = sp["tags"][0]
+            pair = len(sp["tags"]) > 1
+            target = join_names([desc[t] for t in sp["tags"]])
+            word = re.sub(r"\W+", "_", (("both " + _unsided(n)) if pair else n).strip().lower())
             jobs.append({
                 "name": "garment_" + word, "kind": "garment",
-                "prompt": garment_prompt(desc[n], cloth, limbs, arms_off),
-                "model": "9b" if big else "4b",
-                "sam_labels": labels, "parts": {n: labels},
-                "targets": [n], "removes": front,
+                "prompt": garment_prompt(target, sp["cloth"], sp["limbs"], sp["arms_off"], plural=pair),
+                "hard": any(limb_word(c) in BIG_LIMB_WORDS for c in sp["limbs"]),
+                "sam_labels": sp["sam"], "parts": sp["parts"],
+                "targets": sp["tags"], "removes": sp["front"],
             })
 
     # 3. head under hair
@@ -417,7 +545,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                 "prompt": ("Remove all of the character's hair, so that the whole head is visible:"
                            " the face, the forehead up to the top of the skull, both ears and the"
                            " neck.") + KEEP,
-                "model": "4b", "sam_labels": ["head", "face", "left ear", "right ear"],
+"sam_labels": ["head", "face", "left ear", "right ear"],
                 "parts": {h: ["head", "face", "left ear", "right ear"]}, "claim_unowned": True,
                 "targets": [h], "removes": hair_front,
             })
@@ -444,6 +572,11 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     for h in heads:
         if feats:
             jobs.append({"skin_under": {"tag": h, "features": feats}})
+    if new_parts:
+        # the rules as they are with the new part in place (they do nothing
+        # when the merge could not build it)
+        names = names + list(new_parts)
+        cats = dict(cats, **{t: v["category"] for t, v in new_parts.items()})
     jobs += rig_rules(names, cats, heads)
     return jobs
 
@@ -471,7 +604,7 @@ def rig_rules(names, cats, heads=()):
 
 
 RULE_KEYS = ("hull", "underlap", "back_panel", "skin_under")
-STEP_KEYS = ("anchors", "colour", "exclude", "claim_unowned")
+STEP_KEYS = ("anchors", "colour", "exclude", "claim_unowned", "new_parts")
 
 
 def is_rule(job):
@@ -479,17 +612,24 @@ def is_rule(job):
     return any(k in job for k in RULE_KEYS)
 
 
-def peel_step(job, image, run):
+def peel_step(job, image, run, parts=None):
     """The merge step (autosplit_core.fillmerge plan format) for a peel job
-    whose edited picture is `image` and whose split is the folder `run`."""
-    step = {"image": image, "run": run, "parts": job["parts"], "job": job["name"]}
+    whose edited picture is `image` and whose split is the folder `run`.
+    `parts` ({tag: [labels]}) replaces the job's own when the edit was
+    checked (autosplit_core.peelcheck): only the targets that passed, with
+    the labels their shapes were found under."""
+    step = {"image": image, "run": run, "parts": job["parts"] if parts is None else parts,
+            "job": job["name"]}
     for k in STEP_KEYS:
-        if k in job:
+        if job.get(k):
             step[k] = job[k]
+    new = {t: v for t, v in step.pop("new_parts", {}).items() if t in step["parts"]}
+    if new:
+        step["new_parts"] = new
     return step
 
 
-def plan_runs(runs, rgb, base_layer=BASE_LAYER):
+def plan_runs(runs, rgb, base_layer=BASE_LAYER, build_torso=True):
     """plan() for split folders: [body pass, facial pass] and the picture."""
     from .parts import back_to_front, load_pass
     H, W = rgb.shape[:2]
@@ -497,4 +637,5 @@ def plan_runs(runs, rgb, base_layer=BASE_LAYER):
     for f in runs:
         parts += load_pass(f)
     btf = [(p.tag, p.full_mask(W, H)) for p in back_to_front(parts)]
-    return plan(btf, rgb, facial={p.tag for p in parts if p.facial}, base_layer=base_layer)
+    return plan(btf, rgb, facial={p.tag for p in parts if p.facial}, base_layer=base_layer,
+                build_torso=build_torso)

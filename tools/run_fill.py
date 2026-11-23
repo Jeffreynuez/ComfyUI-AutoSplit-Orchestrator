@@ -3,11 +3,11 @@ Fill the hidden areas of a split, end to end, on a running ComfyUI.
 
     python tools/run_fill.py --run <body pass> --run <facial pass> \
         --source <the picture that was split> [--name salena] \
-        [--base-layer "a light green sports bra and briefs"] [--model auto|4b|9b]
+        [--base-layer "a light green sports bra and briefs"] [--model flux3|4b]
 
 1. plans the peels from the split (tools/peel_plan.py, no per-character
    prompts), 2. uploads the picture and runs one ComfyUI workflow per peel
-   (Flux.2 Klein edit -> scale back -> SAM 3 split), 3. merges the peeled parts
+   (FLUX 3 Klein or Flux.2 Klein 4B edit -> scale back -> SAM 3 split), 3. merges the peeled parts
    into a copy of the body pass (tools/peel_merge.py) and prints where it is.
 
 Uses the same environment variables as the rest of the repo
@@ -43,7 +43,8 @@ def main():
     ap.add_argument("--name", default=None, help="label for this fill (default: a timestamp)")
     ap.add_argument("--base-layer", default=None,
                     help="what the base body wears (default: a simple plain sports top and briefs)")
-    ap.add_argument("--model", choices=["auto", "4b", "9b"], default="auto")
+    ap.add_argument("--model", choices=sorted(peel_plan.MODELS), default=peel_plan.DEFAULT_MODEL,
+                    help="the edit model for every peel; default: %(default)s")
     ap.add_argument("--out", default=None, help="filled body pass folder (default: next to the body pass)")
     ap.add_argument("--plan-only", action="store_true", help="write the workflows and stop")
     args = ap.parse_args()

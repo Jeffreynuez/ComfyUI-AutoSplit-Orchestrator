@@ -1,39 +1,44 @@
 """
-Flux.2 Klein image-edit workflows (ComfyUI API format) for the hidden-area
-fill prototype ("peeling"): the same character with some front layers taken
-away, in the same pose.
+Klein image-edit workflows (ComfyUI API format) for the hidden-area fill
+("peeling"): the same character with some front layers taken away, in the
+same pose.
 
     python tools/klein_workflows.py full  out.json '{"image": "...", "prompt": "...", "prefix": "..."}'
     python tools/klein_workflows.py masked out.json '{"image": "...", "mask_image": "...", ...}'
 
-  full    edits the whole picture (ReferenceLatent on the input, 4 steps,
-          cfg 1). Used for every peel so far.
+  full    edits the whole picture (the scaled picture as the reference
+          latent, cfg 1). Used for every peel.
   masked  edits only inside a mask (Pixaroma crop + stitch), for local fixes.
 
-Models (Jeffrey's install): Flux.2 Klein 4B fp8 + Qwen 3 4B, or 9B kv-fp8 +
-Qwen 3 8B, with the Flux.2 VAE. 4B is the default; 9B followed the jacket
-instruction better but drifted more in style.
+Models (Jeffrey's install), both with the Flux.2 VAE:
+  flux3   FLUX 3 Klein (int8) + Qwen3-VL 4B, 16 steps. The default: it keeps
+          the drawing style and follows the "no arms" instruction.
+  4b      Flux.2 Klein 4B fp8 + Qwen 3 4B, 4 steps. Faster, Apache 2.0.
+(Flux.2 Klein 9B was dropped: its licence does not allow commercial use.)
 """
 import json
 import sys
 
-MODELS = {
-    "4b": ("Flux2\\flux-2-klein-4b-fp8.safetensors", "qwen_3_4b_fp8_mixed.safetensors"),
-    "9b": ("Flux2\\flux-2-klein-9b-kv-fp8.safetensors", "qwen_3_8b_fp8mixed.safetensors"),
+MODELS = {   # diffusion model, text encoder, CLIPLoader type, steps
+    "flux3": ("flux3\\flux3-image-klein-int8-convrot.safetensors", "qwen3vl_4b_int8_convrot.safetensors",
+              "flux3", 16),
+    "4b": ("Flux2\\flux-2-klein-4b-fp8.safetensors", "qwen_3_4b_fp8_mixed.safetensors", "flux2", 4),
 }
+DEFAULT_MODEL = "flux3"
 VAE = "Flux2\\flux2-vae.safetensors"
 
 
 def _loaders(size):
-    unet, te = MODELS[size]
+    unet, te, clip_type, _ = MODELS[size]
     return {
         "3": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
-        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": te, "type": "flux2", "device": "default"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": te, "type": clip_type, "device": "default"}},
         "5": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
     }
 
 
-def edit_full(image, prompt, prefix, size="4b", mp=1.5, seed=7, steps=4):
+def edit_full(image, prompt, prefix, size=DEFAULT_MODEL, mp=1.5, seed=7, steps=None):
+    steps = steps or MODELS[size][3]
     wf = _loaders(size)
     wf.update({
         "1": {"class_type": "LoadImage", "inputs": {"image": image}},
@@ -55,8 +60,9 @@ def edit_full(image, prompt, prefix, size="4b", mp=1.5, seed=7, steps=4):
     return wf
 
 
-def edit_masked(image, mask_image, prompt, prefix, size="4b", target=1024, context_px=48, seed=7,
-                steps=4, grow=4, blur=4, softness=12):
+def edit_masked(image, mask_image, prompt, prefix, size=DEFAULT_MODEL, target=1024, context_px=48, seed=7,
+                steps=None, grow=4, blur=4, softness=12):
+    steps = steps or MODELS[size][3]
     wf = _loaders(size)
     wf.update({
         "1": {"class_type": "LoadImage", "inputs": {"image": image}},

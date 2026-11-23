@@ -230,7 +230,9 @@ def test_peel_plan_from_a_split():
     assert "sports top" in base["prompt"]                      # never a topless base body
     skirt_job = next(j for j in jobs if j.get("name") == "garment_skirt")
     assert "the light green sash that lies over the green skirt" in skirt_job["prompt"]
-    assert skirt_job["model"] == "4b"
+    assert not skirt_job["hard"] and "model" not in skirt_job    # the node picks the model, not the plan
+    # the peel is also split with plain names for a skirt: the part is found by position among them
+    assert skirt_job["parts"] == {"skirt": ["skirt", "green skirt"]} and "shorts" in skirt_job["sam_labels"]
     assert any("hull" in j and j["hull"]["tag"] == "hair_back" for j in jobs)
 
 
@@ -244,7 +246,7 @@ def test_peel_jacket_behind_arm_and_skirt():
         rgb[m] = c
     jobs = peel.plan([("jacket", jacket), ("skirt", skirt), ("right arm", arm)], rgb)
     job = next(j for j in jobs if j.get("name") == "garment_jacket")
-    assert job["removes"] == ["right arm"] and job["model"] == "9b"
+    assert job["removes"] == ["right arm"] and job["hard"]
     assert "sleeveless vest" in job["prompt"] and "skirt" not in job["prompt"]
     assert "vest" in job["sam_labels"]
 
@@ -656,6 +658,188 @@ def test_fill_merge_writes_an_unlabelled_piece_as_its_own_part():
         meta = json.load(f)
     assert meta["fill"]["extra_parts"] == [] and meta["fill"]["unowned_regions"][0]["area_px"] > 7000
     assert meta["fill"]["rest_pose"]["missing_px"] > 7000
+
+
+# ------------------------------------------------- torso, checked peels --
+def _clothed():
+    """A clothed character with no torso in its split: face, bare legs, a
+    tunic with a belt over it, shorts, and a neck no label asked for."""
+    H, W = 640, 480
+    skin, bgc = (228, 170, 140), (90, 90, 90)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    face = rect(H, W, 40, 150, 180, 300)
+    neck = rect(H, W, 150, 180, 215, 265)
+    tunic = rect(H, W, 180, 380, 140, 340)
+    belt = rect(H, W, 300, 330, 140, 340)
+    shorts = rect(H, W, 380, 470, 150, 330)
+    leg_r, leg_l = rect(H, W, 470, 620, 160, 230), rect(H, W, 470, 620, 250, 320)   # anatomical sides
+    for m, c in ((face, skin), (neck, skin), (leg_l, skin), (leg_r, skin), (tunic, (236, 226, 190)),
+                 (shorts, (95, 110, 60)), (belt, (90, 55, 30))):
+        src[m] = c
+    btf = [("left leg", leg_l), ("right leg", leg_r), ("face", face), ("shorts", shorts),
+           ("tunic", tunic & ~belt), ("belt", belt)]
+    # the base-body edit: the clothes gone, a plain top and briefs on the body
+    edit = np.full((H, W, 3), bgc, np.uint8)
+    body = rect(H, W, 180, 470, 160, 320)
+    for m, c in ((face, skin), (neck, skin), (body, skin), (rect(H, W, 380, 620, 160, 230), skin),
+                 (rect(H, W, 380, 620, 250, 320), skin), (rect(H, W, 190, 290, 160, 320), (170, 190, 180)),
+                 (rect(H, W, 380, 440, 160, 320), (150, 150, 150))):
+        edit[m] = c
+    shapes = {"torso": body, "neck": neck, "right leg": rect(H, W, 440, 620, 160, 230),
+              "left leg": rect(H, W, 440, 620, 250, 320)}
+    return H, W, src, btf, edit, shapes
+
+
+def test_plan_builds_a_torso_when_the_split_has_none():
+    H, W, src, btf, edit, shapes = _clothed()
+    jobs = peel.plan(btf, src)
+    base = next(j for j in jobs if j.get("kind") == "base body")
+    assert peel.NEW_TORSO in base["parts"] and base["new_parts"] == {"torso": {"category": "body"}}
+    assert {"torso", "neck", "sports top", "briefs"} <= set(base["parts"]["torso"])
+    # the belt lies over the tunic: it goes with it, though it covers no bare skin
+    assert set(base["removes"]) == {"shorts", "tunic", "belt"} and "belt" in base["prompt"]
+    # the rules count on the torso: the legs go under it, it goes up behind the head
+    under = [j["underlap"] for j in jobs if "underlap" in j]
+    assert {"tag": "left leg", "into": ["torso"], "length": 0.6} in under
+    assert any(u["tag"] == "torso" and u["into"] == ["face"] for u in under)
+    step = peel.peel_step(base, "e.png", "run", {"left leg": ["left leg"]})
+    assert "new_parts" not in step and step["parts"] == {"left leg": ["left leg"]}   # the torso was not shown
+    # a split that has a torso gets none built, and build_torso=False turns it off
+    with_torso = btf[:2] + [("torso", shapes["neck"])] + btf[2:]
+    assert not next(j for j in peel.plan(with_torso, src) if j.get("kind") == "base body")["new_parts"]
+    assert not next(j for j in peel.plan(btf, src, build_torso=False)
+                    if j.get("kind") == "base body")["new_parts"]
+
+
+def test_plan_peels_a_left_and_right_pair_in_one_edit():
+    H, W = 300, 300
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    sock_r, sock_l = rect(H, W, 150, 260, 60, 110), rect(H, W, 150, 260, 190, 240)
+    boot_r, boot_l = rect(H, W, 200, 290, 50, 120), rect(H, W, 200, 290, 180, 250)
+    for m, c in ((sock_r, (236, 226, 190)), (sock_l, (236, 226, 190)), (boot_r, (120, 70, 40)), (boot_l, (120, 70, 40))):
+        rgb[m] = c
+    jobs = peel.plan([("right sock", sock_r), ("left sock", sock_l), ("right boot", boot_r), ("left boot", boot_l)], rgb)
+    garment = [j for j in jobs if j.get("kind") == "garment"]
+    # an edit model reads "the right boot" as the boot on the viewer's right: both socks share one edit
+    assert len(garment) == 1 and garment[0]["name"] == "garment_both_sock"
+    job = garment[0]
+    assert job["targets"] == ["right sock", "left sock"] and set(job["removes"]) == {"right boot", "left boot"}
+    assert job["prompt"].startswith("Remove both brown boots that lie over both cream socks, so that both cream socks are")
+    assert set(job["parts"]) == {"right sock", "left sock"} and "left sock" in job["parts"]["left sock"]
+    assert {"right sock", "left sock", "sock"} <= set(job["sam_labels"])
+
+
+def test_fill_merge_builds_the_torso_from_the_base_body_peel():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, btf, edit, shapes = _clothed()
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [(t, m, src) for t, m in btf])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [(t, m, edit) for t, m in shapes.items()])
+    Image.fromarray(edit).save(os.path.join(root, "peel.png"))
+    jobs = peel.plan(btf, src)
+    base = next(j for j in jobs if j.get("kind") == "base body")
+    plan = [peel.peel_step(base, os.path.join(root, "peel.png"), run)] + [j for j in jobs if peel.is_rule(j)]
+    out = os.path.join(root, "filled")
+    lines = []
+    fillmerge.merge([body], src, plan, out, log=lines.append)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    e = {p["tag"]: p for p in meta["parts"]}
+    assert meta["fill"]["built_parts"] == ["torso"] and "built" in e["torso"]["flags"]
+    assert meta["fill"]["extra_parts"] == []                 # the neck is the torso's, not a piece of its own
+    # behind every garment over it, in front of the legs
+    assert e["left leg"]["draw_index"] < e["torso"]["draw_index"] < min(
+        e[t]["draw_index"] for t in ("shorts", "tunic", "belt"))
+    parts = {p.tag: p for p in load_pass(out)}
+    torso = _on_canvas(parts["torso"], H, W)
+    assert torso[165, 240, 3] == 255 and tuple(torso[165, 240, :3]) == tuple(src[165, 240])   # the visible neck
+    assert (torso[200:460, 170:310, 3] == 255).all()         # whole under the tunic, belt and shorts
+    assert np.abs(torso[340, 240, :3].astype(int) - (228, 170, 140)).max() <= 12   # skin under the belt
+    res = checks.rest_pose(back_to_front(list(parts.values())), src)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0
+    # a peel whose split found nothing adds nothing and breaks nothing
+    os.remove(os.path.join(run, "parts_metadata.json"))
+    lines = []
+    fillmerge.merge([body], src, plan, os.path.join(root, "filled2"), log=lines.append)
+    assert any("found nothing" in ln for ln in lines) and any("did not show it" in ln for ln in lines)
+    with open(os.path.join(root, "filled2", "parts_metadata.json")) as f:
+        meta2 = json.load(f)
+    assert meta2["fill"]["built_parts"] == [] and "torso" not in {p["tag"] for p in meta2["parts"]}
+    assert meta2["fill"]["extra_parts"] == ["face extra 1"]  # the neck is then a piece of its own again
+
+
+def test_peel_check_finds_the_part_by_position_and_names_what_went_wrong():
+    from autosplit_core import peelcheck
+    H, W, src, peel_img, shirt, jacket = _shirt_and_jacket()
+    btf = [("under shirt", rect(H, W, 80, 560, 80, 560)), ("jacket", rect(H, W, 80, 560, 560, 960))]
+    owner, _ = ownership.owner_map(btf)
+    sil = rigfill.picture_silhouette(src)
+    job = {"parts": {"under shirt": ["under shirt", "beige under shirt"]}, "removes": ["jacket"]}
+    whole = rect(H, W, 80, 560, 80, 880)
+    # found under its own label
+    r = peelcheck.check(job, btf, owner, src, peel_img, {"under shirt": whole}, sil)
+    t = r["targets"]["under shirt"]
+    assert r["ok"] and not r["redo"] and t["by"] == "label" and t["recall"] > 0.95 and t["uncovered"] > 0.6
+    assert peelcheck.accepted_parts(r) == {"under shirt": ["under shirt"]}
+    # the edit drew a tank top: no label of the job found it, its position does
+    r = peelcheck.check(job, btf, owner, src, peel_img, {"tank top": whole, "sock": rect(H, W, 600, 630, 80, 120)}, sil)
+    t = r["targets"]["under shirt"]
+    assert t["ok"] and t["by"] == "position" and t["labels"] == ["tank top"]
+    # nothing where the part is: left out, and worth another seed
+    r = peelcheck.check(job, btf, owner, src, peel_img, {"sock": rect(H, W, 600, 630, 80, 120)}, sil)
+    assert not r["ok"] and r["redo"] and "no shape" in r["problems"][0]
+    assert peelcheck.accepted_parts(r) == {}
+    # the edit left the jacket on: the picture did not change where it is
+    r = peelcheck.check(job, btf, owner, src, src, {"under shirt": rect(H, W, 80, 560, 80, 560)}, sil)
+    t = r["targets"]["under shirt"]
+    assert t["ok"] and t["redo"] and "still there" in t["why"] and t["removed"] < 0.1   # nothing gained, nothing lost
+    # ...and a shape that runs on under a layer that is still there shows the layer: not merged
+    r = peelcheck.check(job, btf, owner, src, src, {"under shirt": whole}, sil)
+    assert not r["targets"]["under shirt"]["ok"] and "still there" in r["targets"]["under shirt"]["why"]
+    # the edit redrew the shirt (stripes no colour shift explains)
+    other = peel_img.copy()
+    other[80:560:2, 80:880] = (60, 140, 200)
+    other[81:560:2, 80:880] = (230, 60, 60)
+    r = peelcheck.check(job, btf, owner, src, other, {"under shirt": whole}, sil)
+    assert r["targets"]["under shirt"]["redo"] and "redrawn" in r["targets"]["under shirt"]["why"]
+    # a shape that is mostly background is not the part, however well it covers it
+    r = peelcheck.check(job, btf, owner, src, peel_img, {"under shirt": np.ones((H, W), bool)}, sil)
+    assert r["targets"]["under shirt"]["spill"] > 0.4
+    r = peelcheck.check(job, btf, owner, src, peel_img, {"tank top": np.ones((H, W), bool)}, sil)
+    assert not r["targets"]["under shirt"]["ok"]             # by position it has to fit better
+    m = peelcheck.measure(np.ones((H, W), bool), owner == 0, owner != 0,
+                          np.zeros((H, W), bool), np.zeros((H, W), np.float32))
+    assert m["spill"] > peelcheck.MAX_SPILL and not peelcheck._fits(m)
+    assert any("under shirt" in ln for ln in peelcheck.summary(r))
+
+
+def test_fill_node_keeps_the_best_attempt_for_each_part():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "nodes_fill", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                   "ComfyUI-AutoSplit-Orchestrator", "nodes_fill.py"))
+    nf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nf)
+
+    def res(moved=False, **targets):
+        return {"moved": moved, "targets": {t: {"ok": q > 0, "redo": q < 0.8, "quality": q, "labels": [t]}
+                                            for t, q in targets.items()}}
+    first = ("a.png", "a", res(leg=0.9, arm=0.4, torso=0.0))
+    assert not nf.settled([first])                           # the arm was redrawn, the torso not shown
+    second = ("b.png", "b", res(leg=0.85, arm=0.95, torso=0.0))
+    assert not nf.settled([first, second])                   # still no torso
+    # each part from the attempt that showed it best; the torso from none
+    assert nf.choose_attempts([first, second]) == [("a.png", "a", {"leg": ["leg"]}), ("b.png", "b", {"arm": ["arm"]})]
+    third = ("c.png", "c", res(leg=0.5, arm=0.5, torso=0.9))
+    assert nf.settled([first, second, third])
+    assert nf.choose_attempts([first, second, third])[2] == ("c.png", "c", {"torso": ["torso"]})
+    assert not nf.settled([("a.png", "a", res(moved=True, leg=0.9))])   # the pose moved: try again
+    assert set(nf.EDIT_MODELS) == {"FLUX 3 Klein", "Flux.2 Klein 4B"}
+    assert nf.peel_shapes(os.path.join(os.path.dirname(__file__), "no_such_run"), 8, 8) == {}
 
 
 if __name__ == "__main__":

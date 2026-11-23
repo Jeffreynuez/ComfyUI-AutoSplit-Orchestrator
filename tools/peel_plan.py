@@ -6,7 +6,8 @@ autosplit_core.peel (base body, covered garments, head, back-hair rule) and
 writes, into --out:
 
   jobs.json        what each peel removes, its prompt, model and targets
-  <job>.json       one ComfyUI API workflow per peel: Flux.2 Klein edit of
+  <job>.json       one ComfyUI API workflow per peel: FLUX 3 Klein (or
+                   Flux.2 Klein 4B, --model 4b) edit of
                    the picture -> scaled back to the picture's size -> saved
                    -> Depth Anything V2 -> SAM 3 orchestrator on the labels
                    the merge needs
@@ -36,7 +37,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "ComfyUI-AutoSplit-Orchestrator"))
 from autosplit_core import peel  # noqa: E402
-from klein_workflows import edit_full  # noqa: E402
+from klein_workflows import DEFAULT_MODEL, MODELS, edit_full  # noqa: E402
 
 DEFAULT_TEMPLATE = os.path.join(ROOT, "2D_Character_AutoSplit_SAM3.json")
 
@@ -60,10 +61,10 @@ def _template_nodes(path):
     return loader, depth, orch
 
 
-def peel_workflow(job, comfy_image, subdir, template):
+def peel_workflow(job, comfy_image, subdir, template, model=DEFAULT_MODEL):
     loader, depth, orch = template
     prefix = "%s/%s" % (subdir, job["name"])
-    wf = edit_full(comfy_image, job["prompt"], prefix + "_edit", size=job.get("model", "4b"))
+    wf = edit_full(comfy_image, job["prompt"], prefix + "_edit", size=model)
     wf["40"] = {"class_type": "GetImageSize", "inputs": {"image": ["1", 0]}}
     wf["41"] = {"class_type": "ImageScale", "inputs": {"image": ["14", 0], "upscale_method": "lanczos",
                                                        "width": ["40", 0], "height": ["40", 1],
@@ -88,7 +89,7 @@ def peel_workflow(job, comfy_image, subdir, template):
 
 
 def build(runs, source, comfy_image, comfy_output, subdir, out, template=DEFAULT_TEMPLATE,
-          base_layer=peel.BASE_LAYER, model="auto", verbose=True):
+          base_layer=peel.BASE_LAYER, model=DEFAULT_MODEL, verbose=True):
     """Write the peel workflows, jobs.json and plan.json into `out`.
     Returns (workflow paths in run order, plan path)."""
     rgb = np.asarray(Image.open(source).convert("RGB"))
@@ -103,9 +104,8 @@ def build(runs, source, comfy_image, comfy_output, subdir, out, template=DEFAULT
             plan.append(job)
             summary.append({"rule": job})
             continue
-        if model != "auto":
-            job["model"] = model
-        wf = peel_workflow(job, comfy_image, subdir, tmpl)
+        job["model"] = model
+        wf = peel_workflow(job, comfy_image, subdir, tmpl, model)
         wf_path = os.path.join(out, job["name"] + ".json")
         with open(wf_path, "w", encoding="utf-8") as f:
             json.dump(wf, f, indent=1)
@@ -142,7 +142,8 @@ def main():
     ap.add_argument("--template", default=DEFAULT_TEMPLATE)
     ap.add_argument("--base-layer", default=peel.BASE_LAYER,
                     help="what the base body wears (the rig's convention); default: %(default)s")
-    ap.add_argument("--model", choices=["auto", "4b", "9b"], default="auto")
+    ap.add_argument("--model", choices=sorted(MODELS), default=DEFAULT_MODEL,
+                    help="the edit model for every peel; default: %(default)s")
     args = ap.parse_args()
     build(args.run, args.source, args.comfy_image, args.comfy_output, args.subdir, args.out,
           args.template, args.base_layer, args.model)

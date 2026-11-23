@@ -123,21 +123,34 @@ The **Auto-Split Fill (Klein peels)** node fills what each part hides behind the
 python tools/add_fill_group.py "<ComfyUI>/user/default/workflows/<your workflow>.json"
 ```
 
-That adds the node, a preview and a report in a bypassable group, with the image, depth map and SAM 3 model taken from the body orchestrator and both orchestrators' `report` outputs wired in (a `.bak` copy of the workflow is kept). The parts must be cut with `output_mode` = `alpha_mask`.
+That adds the node, a preview and a report in a bypassable group, with the image, depth map and SAM 3 model taken from the body orchestrator and both orchestrators' `report` outputs wired in (a `.bak` copy of the workflow is kept). The parts must be cut with `output_mode` = `alpha_mask`. A workflow saved with an older version of the node is brought up to date with `python tools/add_fill_group.py <workflow>.json --update`.
+
+The edits are made by one model, chosen on the node (`edit_model`):
+
+| Model | Files | Steps | Notes |
+|---|---|---|---|
+| **FLUX 3 Klein** (default) | `flux3-image-klein` + Qwen3-VL 4B | 16 | Keeps the drawing style, and follows the instructions Flux.2 Klein 4B ignores (taking the arms away from in front of a jacket). About 16 s an edit on an RTX 4080 Super. |
+| **Flux.2 Klein 4B** | `flux-2-klein-4b` + Qwen 3 4B | 4 | Faster. |
+
+Both use the Flux.2 VAE. Check the licence of the model you pick before commercial use (at the time of writing FLUX 3 Klein is under the FLUX Kommunity licence and Flux.2 Klein 4B under Apache 2.0; Flux.2 Klein 9B, which this node used to offer for the hard edits, is non-commercial and was dropped).
 
 What the node does, with no per-character prompts:
 
-1. plans "peels" from the part labels, draw order and colours (`autosplit_core/peel.py`), such as the base body in a plain top and briefs, the skirt without the sash, the jacket without the arms, and the head without the hair;
-2. makes each one with Flux.2 Klein, 4B, or 9B when whole arms or legs come off, and splits it again with SAM 3;
+1. plans "peels" from the part labels, draw order and colours (`autosplit_core/peel.py`), such as the base body in a plain top and briefs, the skirt without the sash, the jacket without the arms, and the head without the hair. A left and a right garment share one edit ("both brown boots ... both cream socks"), because an edit model reads "the right boot" as the one on the viewer's right;
+2. makes each one with the edit model, splits it again with SAM 3, and **checks it before it is merged** (`autosplit_core/peelcheck.py`). For every part an edit was meant to uncover, the report says how well the peeled shape sits on the part, how much of the part's visible pixels the edit left alone, whether the layer in front really came off, and how much the peel uncovers:
+   - a part is looked for under its own labels first and then **by position**: an edit may draw a garment the split knows by another name (an under shirt comes back as a tank top), so each peel is also split with a few plain names for that kind of garment, and the shape that lies on the part is taken whatever it is called;
+   - an edit that redrew the part, left the layer on or moved the pose is **made again with the next seed** (`retries`, 1 by default), and each part is taken from the attempt that showed it best;
+   - a part no attempt showed is left out, so a bad edit costs that part its fill and nothing else (a shape that runs on under a layer that is still there would paint that layer into the part behind it);
 3. merges them back under one rule: **the parts, put back together, are the picture.** Every visible pixel goes to exactly one part and keeps the picture's own paint; an edit only ever paints what is out of sight (`autosplit_core/fillmerge.py`):
    - the thin strips a split leaves between parts are handed out: each part takes back its own rim, and the line drawn between two parts goes to the one in front, so the part behind continues underneath it;
    - what a loose mask left on the wrong part moves: strands of hair on a face, a jacket's outline and the shadow it casts on a shirt go to the part in front, which keeps them only as see-through as it takes to give the picture's pixel over the paint underneath. The shadow then travels with the part that casts it and the part behind is clean;
    - the hidden paint is brought onto the picture's colours and eased onto the visible pixels where the two meet, and the character's outer edge gets the picture's own soft alpha;
-   - a piece of the character no label asked for (a belt pouch, a neck between a scarf and a tunic) becomes a part of its own instead of a hole. It is named after the part it touches most (`belt extra 1`) and placed in the draw order by the depth map where the two meet; pieces under 0.2% of the character just join the part round them;
+   - **a split with no torso gets one** (`build_torso`): no label finds a torso under a tunic, but the base-body edit shows it. It joins the draw order behind the clothes that cover it, takes the visible neck and the chest in a V neck (bare skin no part owns, inside its peeled shape), and continues under the clothes like any other part;
+   - a piece of the character no label asked for (a belt pouch) becomes a part of its own instead of a hole. It is named after the part it touches most (`belt extra 1`) and placed in the draw order by the depth map where the two meet; pieces under 0.2% of the character just join the part round them;
    - the node's report ends with the rest-pose check: how much of the character differs from the picture when the parts are drawn back in place, and how much no part covers;
 4. applies the rigging conventions (`autosplit_core/rigfill.py`): limbs continue under the part they join, open garments get their own back layer (`jacket back`, `skirt back`), back hair and garment backs are painted in deep shadow, and the head is plain skin under the facial features.
 
-It writes `<body pass>_filled/` (the filled parts, same layout as a split) and `<body pass>_fill/` (the edits and their splits). It takes about a minute and a half on an RTX 4080 Super. `base_layer` is the rig's convention for what the base body wears. The same fill runs from a terminal with `python tools/run_fill.py --run <body run> --run <facial run> --source <picture>`, and `python tools/rest_check.py --source <picture> --run <body run> --run <facial run>` runs the rest-pose check on any pass. The facial pass is not rewritten by the fill, so the few pixels that still differ after it are the soft edges of the eyes, brows and lips.
+It writes `<body pass>_filled/` (the filled parts, same layout as a split) and `<body pass>_fill/` (the edits, their splits, `plan.json` and `checks.json` with every attempt's verdict). With FLUX 3 Klein it takes about two minutes on an RTX 4080 Super for a character that needs five edits (about 16 s an edit, more when one is made again), and a little over a minute and a half with Flux.2 Klein 4B. `base_layer` is the rig's convention for what the base body wears. The same fill runs from a terminal with `python tools/run_fill.py --run <body run> --run <facial run> --source <picture>`, and `python tools/rest_check.py --source <picture> --run <body run> --run <facial run>` runs the rest-pose check on any pass. The facial pass is not rewritten by the fill, so the few pixels that still differ after it are the soft edges of the eyes, brows and lips.
 
 ### Measuring a change
 
@@ -146,7 +159,7 @@ python tools/gt_from_psd.py <layered.psd> --group <view group> --out <gt folder>
 python tools/evaluate.py --gt <gt folder> --map tools/gt_maps/<map>.json --run <body run> --run <facial run>
 python tools/wiggle.py --run <body run> --run <facial run> --gt <gt folder> --out sheet.png
 python tools/part_diff.py --gt <gt folder> --map tools/gt_maps/<map>.json --run <body run> --run <facial run> --out diff.jpg
-python tests/test_core.py && python tests/test_node_smoke.py
+python tests/test_core.py && python tests/test_tools.py && python tests/test_node_smoke.py && python tests/test_fill_smoke.py
 ```
 
 The map file ties the tool's part names to the PSD's layer names (`tools/gt_maps/salena_fa.json` is the example).
@@ -155,9 +168,10 @@ The map file ties the tool's part names to the PSD's layer names (`tools/gt_maps
 
 ## Limitations
 
-- **The hidden-area fill is close but not yet at the rigger's level.** With the fill node (above), Salena scores Rig Match 0.693 against the hand-cut rig (0.470 without fill; 0.624 with hand-written prompts). On a second, more turned view of her that none of the rules were tuned on, it scored 0.671 in October (0.399 without fill). What is left is mostly the rig's own choices: the colour of the base layer, back hair longer than a front view shows, and the far arm behind the body. The old OpenCV fill is still in the orchestrator (`enable_inpainting`) but off by default, because it leaves grey smears.
+- **The hidden-area fill is close but not yet at the rigger's level.** With the fill node (above), Salena scores Rig Match 0.696 against the hand-cut rig with FLUX 3 Klein and 0.685 with Flux.2 Klein 4B (0.470 without fill; 0.624 with hand-written prompts). On a second, more turned view of her that none of the rules were tuned on, it scores 0.633 with FLUX 3 Klein (0.399 without fill; an October configuration reached 0.671). What is left is mostly the rig's own choices: the colour of the base layer, back hair longer than a front view shows, and the far arm behind the body. The old OpenCV fill is still in the orchestrator (`enable_inpainting`) but off by default, because it leaves grey smears.
 - **One ground-truth character so far.** The numbers above are one character in two views (`salena_fa`, `salena_fa2`). More hand-cut rigs are needed before the draw-order weights and fill conventions can be trusted beyond her.
 - **Parts that contain a neighbour** (jacket with sleeves, skirt with sash) are kept as SAM 3 returns them; deciding which part owns the shared pixels is not done yet.
+- **The checks know what an edit was asked to do, not whether it is pretty.** They catch a part that was redrawn, a layer left on, a moved pose and a part that is not there; an edit that passes can still be drawn differently from how a rigger would paint it. A part that fails every attempt gets no fill from that edit (the report names it).
 - **Generate Skin is being rebuilt.** Its checkpoints were retired; the restyle path will move to Flux Klein.
 - Quality tracks the source art. Flat, clearly separated character art segments well. Heavy overlap, painterly rendering and busy backgrounds do not.
 - Coordinates: image space is y-down from the top-left and Spine is y-up. The exporter puts the origin at the character's bounding-box bottom-centre so the feet land near y=0; facial parts, cut from the 2x crop, are scaled back by `1/scale` and offset by the crop origin.
