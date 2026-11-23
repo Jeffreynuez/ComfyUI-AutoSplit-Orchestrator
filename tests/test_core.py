@@ -729,6 +729,18 @@ def test_plan_peels_a_left_and_right_pair_in_one_edit():
     assert {"right sock", "left sock", "sock"} <= set(job["sam_labels"])
 
 
+def test_plan_makes_no_edit_when_there_is_nothing_it_could_name():
+    H, W = 300, 300
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    bracer, torso = rect(H, W, 100, 220, 60, 200), rect(H, W, 80, 200, 120, 260)
+    rgb[bracer] = (120, 30, 30)
+    rgb[torso] = (228, 170, 140)
+    # a "bracer" label that found something half under the torso: "remove the torso" is no instruction
+    jobs = peel.plan([("right bracer", bracer), ("torso", torso)], rgb)
+    assert not [j for j in jobs if j.get("kind") == "garment"]
+    assert all(j["prompt"][0].isupper() for j in jobs if "prompt" in j)
+
+
 def test_fill_merge_builds_the_torso_from_the_base_body_peel():
     import json
     import tempfile

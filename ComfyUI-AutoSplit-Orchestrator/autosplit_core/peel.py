@@ -506,6 +506,10 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             limbs = [c for c in front if cats[c] == "body" and limb_word(c)]
             cloth = [shade_apart(desc[c], desc[n], light[c], light[n])
                      for c in front if c not in limbs and cats[c] in ("garment", "hair")]
+            if not cloth and not limbs:
+                # covered only by parts an instruction cannot name (a torso,
+                # a face: usually a label that found the wrong thing)
+                continue
             arms_off = upper and any(limb_word(c) == "arm" for c in limbs)
             labels = list(dict.fromkeys([n, readable(n), desc[n][4:]] + (["vest"] if arms_off else [])))
             specs.append({"tags": [n], "front": front, "limbs": limbs, "cloth": cloth, "arms_off": arms_off,
