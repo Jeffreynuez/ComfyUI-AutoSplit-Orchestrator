@@ -109,6 +109,7 @@ LOWER_PARTS = peel.LOWER_WORDS + ("sash", "belt")
 # same thing there as the picture (Lab distance below this)
 CLAIM_DE = 20.0
 CLAIM_SHARE = 0.25     # a region is the part's when this share of it fits
+ISLAND_GAP = 12        # a built part's hidden islands this close are one (px on a 3200 px picture)
 CLAIM_GRAIN = 13       # ... over areas at least this wide (px on a 3200 px picture; 0 = pixel by pixel)
 WIDE_TO_FRONT = False  # True: strips wider than a drawn line that look like neither neighbour go to the part in front
 
@@ -183,12 +184,21 @@ def _hist_via(q, gen_part, own_px):
     return lab_to_rgb(out)
 
 
-def keep_islands(add, P, A_area, min_share, reach=2):
+def keep_islands(add, P, A_area, min_share, reach=2, gap=0):
     """Keep added islands that touch the part's own pixels (within `reach`
     pixels), or that are a large share of its peeled shape. A hidden area
     continues what is visible; a detached island is usually something the
-    edit invented (a cuff left floating at the jacket's hem)."""
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(add.astype(np.uint8), connectivity=8)
+    edit invented (a cuff left floating at the jacket's hem).
+
+    gap  two islands up to `gap` pixels apart count as one: the edit's torso
+         and its briefs come back as two shapes with a seam between them, and
+         the lower one touches nothing the part owns."""
+    whole = add
+    if gap:
+        k = 2 * int(gap) + 1
+        whole = cv2.morphologyEx(add.astype(np.uint8), cv2.MORPH_CLOSE,
+                                 cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool) | add
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(whole.astype(np.uint8), connectivity=8)
     k = 2 * reach + 1
     near = cv2.dilate(P.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
     touching = set(np.unique(labels[near & add]).tolist())
@@ -934,7 +944,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             claim[c] = unowned(c) & Ac & ~P[c]
             if not flat and not raw_colour:
                 claim[c] &= de < CLAIM_DE         # only where the peel shows what the picture shows
-        keep = keep_islands(hidden | claim, P, A.sum(), min_island, reach=px(3, 2))
+        keep = keep_islands(hidden | claim, P, A.sum(), min_island, reach=px(3, 2),
+                            # a built part is joined from several of the edit's shapes
+                            gap=px(ISLAND_GAP, 3) if tag in built_tags else 0)
         hidden &= keep
         claim &= keep
         if given is not None:

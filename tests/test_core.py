@@ -748,6 +748,23 @@ def test_a_cord_no_label_found_stays_a_piece_and_a_drawn_line_does_not():
     assert np.abs(sh[301:306, 160:440, :3].astype(int) - shirt).max() <= 12
 
 
+def test_hidden_islands_across_a_seam_are_one_for_a_built_part():
+    """An edit's torso comes back as two shapes, the chest and the briefs,
+    with a seam of a few pixels between them. Only the chest touches what the
+    part owns. With a gap allowed the briefs stay; a cuff floating far off
+    still goes."""
+    from autosplit_core.fillmerge import keep_islands
+    H, W = 120, 80
+    own = rect(H, W, 5, 12, 20, 60)                 # the visible neck
+    chest, briefs, cuff = rect(H, W, 12, 60, 20, 60), rect(H, W, 64, 90, 22, 58), rect(H, W, 108, 116, 5, 15)
+    add = chest | briefs | cuff
+    kept = keep_islands(add, own, add.sum(), 0.5, reach=2)
+    assert kept[30, 40] and not kept[75, 40] and not kept[110, 10]
+    kept = keep_islands(add, own, add.sum(), 0.5, reach=2, gap=3)
+    assert kept[30, 40] and kept[75, 40] and not kept[110, 10]
+    assert not kept[62, 40]                         # the seam itself is not painted in
+
+
 def test_a_braid_on_bare_skin_is_not_claimed_speck_by_speck():
     """The split found half a torso; the rest of the chest is bare skin no part
     owns, with a braid lying on it that no label found. The braid is dark with
