@@ -24,6 +24,7 @@ evaluate = _load("evaluate")
 peel_merge = _load("peel_merge")
 peel_plan = _load("peel_plan")
 add_fill_group = _load("add_fill_group")
+gt_from_spine = _load("gt_from_spine")
 
 
 def test_colour_sim_same_paint_scores_one_and_other_paint_zero():
@@ -121,6 +122,79 @@ def test_add_fill_group_wires_the_fill_to_the_split():
         add_fill_group.backup(f)
     assert sorted(os.listdir(d)) == ["wf.json", "wf.json.2.bak", "wf.json.3.bak", "wf.json.bak"]
     assert open(f + ".bak").read() == "one" and open(f + ".3.bak").read() == "three"
+
+
+def test_ground_truth_from_a_posed_rig_puts_each_part_on_the_picture():
+    """Three parts of a made-up rig; the picture shows them at 1.25 times the
+    rig's size, the lower end of the first hidden behind the second. Each must
+    land on the picture where it is, whole (its hidden end included), in the
+    rig's draw order."""
+    import json
+    import tempfile
+
+    import cv2
+    from PIL import Image
+
+    rng = np.random.default_rng(3)
+
+    def texture(w, h, tint):
+        small = rng.integers(0, 255, (h // 8, w // 8, 3)).astype(np.uint8)
+        img = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+        img = (0.6 * img + 0.4 * np.array(tint)).astype(np.uint8)
+        a = np.zeros((h, w), np.uint8)
+        cv2.ellipse(a, (w // 2, h // 2), (w // 2 - 4, h // 2 - 4), 0, 0, 360, 255, -1)
+        return np.dstack([img, a])
+
+    scale = 1.25
+    parts = [("back part", texture(240, 320, (200, 60, 60)), (60, 40)),      # image, where it sits in the picture
+             ("front part", texture(200, 160, (60, 90, 200)), (150, 250)),
+             ("side part", texture(160, 240, (70, 180, 90)), (430, 90))]
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "images", "Skin"))
+        os.makedirs(os.path.join(d, "layers"))
+        slots, layers = [], []
+        for i, (name, img, (px, py)) in enumerate(parts):
+            Image.fromarray(img).save(os.path.join(d, "images", "Skin", name + ".png"))
+            h, w = img.shape[:2]
+            world = []
+            for u, v in ((0, 1), (0, 0), (1, 0), (1, 1)):          # bottom-left, top-left, top-right, bottom-right
+                x, y = px + scale * u * w, py + scale * v * h        # in the picture
+                world += [x / scale, -y / scale]                      # the rig's world: y up
+            slots.append({"order": i, "slot": name, "bone": "root", "name": name, "alpha": 1, "blend": 0,
+                          "type": "region", "path": "Skin/" + name, "world": world,
+                          "image": [0, 1, 0, 0, 1, 0, 1, 1], "triangles": [0, 1, 2, 2, 3, 0], "size": [w, h]})
+            big = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_LINEAR)
+            if i == 0:
+                # the artist's layer of the back part stops where the front part covers it:
+                # the rigger painted that half himself
+                big[int(0.75 * big.shape[0]):, :, 3] = 0
+            Image.fromarray(big).save(os.path.join(d, "layers", "%d.png" % i))
+            layers.append({"name": name + " layer", "file": "%d.png" % i, "visible": True,
+                           "bbox": [px, py, px + big.shape[1], py + big.shape[0]]})
+        json.dump({"layers": layers}, open(os.path.join(d, "layers", "layers.json"), "w"))
+        pose = {"spine": "4.2", "skins": ["default"], "skeleton": {}, "slots": slots,
+                "bones": [{"name": "root", "parent": None, "x": 0, "y": 0, "a": 1, "b": 0, "c": 0, "d": 1, "length": 0}]}
+        json.dump(pose, open(os.path.join(d, "pose.json"), "w"))
+        argv = sys.argv
+        sys.argv = ["gt_from_spine.py", "--pose", os.path.join(d, "pose.json"), "--images", os.path.join(d, "images"),
+                    "--layers", os.path.join(d, "layers"), "--pad", "20", "--out", os.path.join(d, "gt")]
+        try:
+            gt_from_spine.main()
+        finally:
+            sys.argv = argv
+        gt = json.load(open(os.path.join(d, "gt", "gt.json")))
+        by = {l["name"]: l for l in gt["layers"]}
+        assert [l["name"] for l in gt["layers"]] == ["back part", "front part", "side part"]   # back to front
+        ox, oy = gt["origin_in_psd"]
+        for name, img, (px, py) in parts:
+            x0, y0, x1, y1 = by[name]["bbox"]
+            want = (px - ox, py - oy, px - ox + scale * img.shape[1], py - oy + scale * img.shape[0])
+            assert max(abs(a - b) for a, b in zip((x0, y0, x1, y1), want)) <= 8, (name, by[name]["bbox"], want)
+        # the back part is whole in the ground truth although the picture hides its lower end
+        whole = Image.open(os.path.join(d, "gt", by["back part"]["file"]))
+        assert whole.size[1] >= 0.95 * scale * 320 - 10
+        assert 0.3 < by["back part"]["visible_in_picture"] < 0.95 and by["front part"]["visible_in_picture"] > 0.95
+        assert gt["put_back_together"]["missing"] < 0.02
 
 
 if __name__ == "__main__":

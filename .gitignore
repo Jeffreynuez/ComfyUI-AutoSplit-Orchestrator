@@ -69,3 +69,8 @@ __bash_write_test*
 
 # ---- Hand-cut reference layers (same artwork as the PSD ground truth; kept local) ----
 Reference/
+
+# the Spine runtime for tools/spine_pose.js (npm install; licensed, never committed)
+node_modules/
+package-lock.json
+package.json

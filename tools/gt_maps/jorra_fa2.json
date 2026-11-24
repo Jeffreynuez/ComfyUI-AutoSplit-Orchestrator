@@ -1,0 +1,110 @@
+{
+ "_about": "Maps AutoSplit part tags to part names in the hand-cut Jorra rig (Spine, skins default + Outfit 1, setup pose = the front view FA2), for the body without the face features. Names only, no artwork. The ground truth is made by tools/gt_from_spine.py. Regexes match the part name case-insensitively and must match the whole name. A tag listed here but missing from a run counts as a miss. Not scored: 'Hair tail S' (behind the body in this view), 'Right leg shadow F' (a shadow overlay) and the face features (the next section). 'Right shoulder straps FA1' is the rigger's strap from another view, so its paint is not the picture's: read its shape score, not its colour.",
+ "parts": {
+  "head": [
+   "head fa2 blank"
+  ],
+  "hair_back": [
+   "hair bottom fa"
+  ],
+  "hair bun": [
+   "hair bun fa"
+  ],
+  "earring": [
+   "earing fa"
+  ],
+  "neck": [
+   "neck fa2"
+  ],
+  "necklace": [
+   "necklace fa2 top"
+  ],
+  "pendant necklace": [
+   "necklace fa2",
+   "necklace fa2 back"
+  ],
+  "torso": [
+   "torso fa2"
+  ],
+  "white top": [
+   "torso shirt fa2"
+  ],
+  "left shoulder strap": [
+   "left shoulder straps fa2"
+  ],
+  "right shoulder strap": [
+   "right shoulder straps fa1"
+  ],
+  "left upper arm": [
+   "left upper arm fa"
+  ],
+  "right upper arm": [
+   "right upper arm fa"
+  ],
+  "left arm guard": [
+   "left lower arm fa"
+  ],
+  "right arm guard": [
+   "right lower arm fa"
+  ],
+  "left hand": [
+   "left hand relaxed fa"
+  ],
+  "right hand": [
+   "right hand fist fa"
+  ],
+  "waist wrap": [
+   "waist wrap fa2"
+  ],
+  "pouch": [
+   "bag fa2"
+  ],
+  "skirt": [
+   "skirt fa2"
+  ],
+  "dress": [
+   "dress fa2"
+  ],
+  "left leg": [
+   "left leg fa2"
+  ],
+  "right leg": [
+   "right leg f"
+  ],
+  "left leg armor": [
+   "left leg armor fa2"
+  ],
+  "right leg armor": [
+   "right leg armor f"
+  ],
+  "left foot": [
+   "left foot fa"
+  ],
+  "right foot": [
+   "right foot f"
+  ]
+ },
+ "aliases": {
+  "face": "head",
+  "hair_front": "head",
+  "hair": "hair_back",
+  "red sash": "waist wrap",
+  "belt": "waist wrap",
+  "bag": "pouch",
+  "loincloth": "skirt",
+  "left bracer": "left arm guard",
+  "right bracer": "right arm guard",
+  "left lower arm": "left arm guard",
+  "right lower arm": "right arm guard",
+  "left_hand": "left hand",
+  "right_hand": "right hand",
+  "left_foot": "left foot",
+  "right_foot": "right foot",
+  "left_leg": "left leg",
+  "right_leg": "right leg",
+  "hand_left": "left hand",
+  "hand_right": "right hand",
+  "foot_left": "left foot",
+  "foot_right": "right foot"
+ }
+}

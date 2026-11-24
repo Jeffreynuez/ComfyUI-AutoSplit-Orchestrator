@@ -61,7 +61,7 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 | `2D_Character_AutoSplit_SAM3.json` | The ComfyUI workflow in API format. |
 | `comfy_autosplit_test.py` | Runs a split from a terminal, without Krita. |
 | `spine_export.py` | Writes a Spine project from a run (`--run-id`, or `--body` / `--face` folders). |
-| `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), the rest-pose check (`rest_check.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |
+| `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`) or from a Spine rig (`spine_pose.js`, `gt_from_spine.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), the rest-pose check (`rest_check.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |
 | `tests/` | Unit tests for `autosplit_core` and a smoke test of the node with a fake SAM 3. |
 | `examples/salena/` | Sample output: part PNGs and the Spine skeleton JSON. |
 | `restyle_test.py`, `Flux_Klein_Krita_Inpaint.json`, `NovaAnimeXL_Krita_Inpaint.json` | The restyle path behind **Generate Skin**. Being rebuilt; see Limitations. |
@@ -163,6 +163,17 @@ python tests/test_core.py && python tests/test_tools.py && python tests/test_nod
 ```
 
 The map file ties the tool's part names to the PSD's layer names (`tools/gt_maps/salena_fa.json` is the example).
+
+When the rig is a finished Spine project and not a rig-ready PSD, the ground truth comes from the rig itself:
+
+```
+npm install @esotericsoftware/spine-core@4.2      # once; match your Spine editor's version
+node tools/spine_pose.js <skeleton.json> <skeleton.atlas> pose.json "default,<skin>"
+python tools/gt_from_spine.py --pose pose.json --images <the rig's images folder> \
+    --psd <turnaround.psd> --group <view group> --skip "Head *" --keep "Head blank" --out <gt folder>
+```
+
+`spine_pose.js` puts the skeleton in its setup pose with the official runtime and writes where every drawn part sits. `gt_from_spine.py` then finds each part on the artist's picture of that view (by its own paint where the rigger kept the artist's, by the rig where he repainted it) and writes the same folder `gt_from_psd.py` does: the picture, one full part per layer with its hidden paint, the draw order and each part's joint. Its last line says how much of the character the parts, put back together, differ from the picture; `check.jpg` shows where. `tools/gt_maps/jorra_fa2.json` is the map for such a rig. The Spine Runtimes need a Spine editor licence; nothing of the runtime is in this repository.
 
 ---
 
