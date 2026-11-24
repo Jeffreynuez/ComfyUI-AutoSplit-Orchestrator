@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "ComfyUI-AutoSplit-Orchestrator"))
-from autosplit_core import drawing, masks, ordering, ownership, peel, rigfill, sides  # noqa: E402
+from autosplit_core import drawing, labels, masks, ordering, ownership, peel, rigfill, sides  # noqa: E402
 
 
 def rect(h, w, y0, y1, x0, x1):
@@ -254,6 +254,85 @@ def test_peel_plan_from_a_split():
     # the peel is also split with plain names for a skirt: the part is found by position among them
     assert skirt_job["parts"] == {"skirt": ["skirt", "green skirt"]} and "shorts" in skirt_job["sam_labels"]
     assert any("hull" in j and j["hull"]["tag"] == "hair_back" for j in jobs)
+
+
+def test_part_list_reads_group_lines():
+    text = ("face\nhair\n# a note\nwaist wrap = red sash + leather belt\nhead = face + hair_front\n\nleft hand\n"
+            "skirt = tan skirt\ndress = loincloth + braided border - tan skirt - t-shirt")
+    labs, groups, cuts = labels.parse_part_list(text, derived=["hair_front", "hair_back"])
+    # each label once; derived names are not prompts; a hyphen inside a word is not an operator
+    assert labs == ["face", "hair", "red sash", "leather belt", "left hand", "tan skirt", "loincloth", "braided border", "t-shirt"]
+    assert groups == {"waist wrap": ["red sash", "leather belt"], "head": ["face", "hair_front"],
+                      "skirt": ["tan skirt"], "dress": ["loincloth", "braided border"]}
+    assert cuts == {"dress": ["tan skirt", "t-shirt"]}
+    plain = labels.plain_lines(text)
+    assert plain == ["face", "hair", "left hand"]
+    # "t-shirt" is only ever cut away: not a part
+    assert labels.part_names(labs, groups, cuts, plain) == ["head", "hair", "waist wrap", "left hand", "skirt", "dress"]
+    assert labels.parse_part_list("torso\n= nothing\nbelt =") == (["torso", "belt"], {}, {})
+    assert labels.line("dress", ["loincloth", "braided border"], ["tan skirt"]) == "dress = loincloth + braided border - tan skirt"
+    assert labels.parse_part_list(labels.line("dress", ["a", "b"], ["c"]))[1:] == ({"dress": ["a", "b"]}, {"dress": ["c"]})
+
+
+def _item(name, mask, score=0.8, flags=()):
+    return {"name": name, "mask": mask, "source": name, "score": score, "prompt": name,
+            "n_inst": 1, "lr_source": None, "flags": list(flags)}
+
+
+def test_group_pieces_become_one_part():
+    H, W = 40, 60
+    sash, belt, face, torso = rect(H, W, 10, 20, 5, 55), rect(H, W, 14, 17, 5, 55), rect(H, W, 0, 8, 20, 40), rect(H, W, 8, 40, 10, 50)
+    items = [_item("face", face), _item("torso", torso), _item("red sash", sash, 0.6),
+             _item("leather belt", belt, 0.4, ["low_confidence"]), _item("buckle", None, 0.0, ["not_detected"]),
+             _item("cape", None, 0.0, ["not_detected"])]
+    out, notes = labels.merge_groups(items, {"waist wrap": ["red sash", "leather belt", "buckle"], "cloak": ["cape"]})
+    by = {it["name"]: it for it in out}
+    assert [it["name"] for it in out] == ["face", "torso", "waist wrap", "cloak"]   # at its first piece's place
+    ww = by["waist wrap"]
+    assert (ww["mask"] == (sash | belt)).all() and abs(ww["score"] - 0.5) < 1e-6
+    assert ww["flags"] == ["low_confidence", "group_piece_missing"]
+    assert [(g["label"], g["found"]) for g in ww["group"]] == [("red sash", True), ("leather belt", True), ("buckle", False)]
+    assert by["cloak"]["mask"] is None and "not_detected" in by["cloak"]["flags"]   # no piece found: the part is missing
+    assert any("GROUP 'waist wrap' = red sash (0.60) + leather belt (0.40) + buckle (not found)" in n for n in notes)
+    assert labels.merge_groups(items, {})[0] is items
+
+
+def test_group_line_cuts_a_piece_away():
+    """A prompt finds the dress's front panel together with the skirt cloth
+    under it; the skirt has a prompt of its own. The dress is the first minus
+    the second, the skirt stays a part, and a label that is only cut away
+    (the pouch here) does not become one."""
+    H, W = 60, 60
+    cloth, panel, braid, pouch = rect(H, W, 20, 50, 5, 55), rect(H, W, 20, 55, 22, 38), rect(H, W, 30, 34, 5, 55), rect(H, W, 22, 30, 8, 18)
+    items = [_item("loincloth", cloth | panel), _item("braided border", braid), _item("tan skirt", cloth & ~panel & ~braid),
+             _item("pouch", pouch)]
+    groups, cuts = {"skirt": ["tan skirt"], "dress": ["loincloth", "braided border"]}, {"dress": ["tan skirt", "pouch"]}
+    out, notes = labels.merge_groups(items, groups, cuts)
+    by = {it["name"]: it for it in out}
+    assert sorted(by) == ["dress", "skirt"]
+    assert (by["dress"]["mask"] == ((panel | braid) & ~pouch)).all()
+    assert (by["skirt"]["mask"] == (cloth & ~panel & ~braid)).all()
+    assert [(g["label"], bool(g.get("cut"))) for g in by["dress"]["group"]] == [
+        ("loincloth", False), ("braided border", False), ("tan skirt", True), ("pouch", True)]
+    assert any("GROUP 'dress' = loincloth (0.80) + braided border (0.80) - tan skirt (0.80) - pouch (0.80)" in n for n in notes)
+    # written on a line of its own, the pouch stays a part
+    out2, _ = labels.merge_groups(items, groups, cuts, plain=["pouch"])
+    assert "pouch" in [it["name"] for it in out2]
+
+
+def test_plan_splits_an_edit_with_the_group_line_of_a_grouped_part():
+    H, W = 200, 200
+    rgb = np.full((H, W, 3), 80, np.uint8)
+    wrap = rect(H, W, 90, 120, 50, 150)
+    pouch = rect(H, W, 95, 125, 60, 95)             # hangs over the wrap
+    rgb[wrap] = (150, 30, 30)
+    rgb[pouch] = (110, 80, 50)
+    line = "waist wrap = red sash + leather belt"
+    jobs = peel.plan([("waist wrap", wrap), ("pouch", pouch)], rgb, lines={"waist wrap": line})
+    job = next(j for j in jobs if j.get("kind") and "waist wrap" in j.get("targets", []))
+    # the edit is split with the same line, so the part comes back as "waist wrap"
+    assert line in job["sam_labels"] and "waist wrap" not in job["sam_labels"]
+    assert job["parts"]["waist wrap"][0] == "waist wrap"
 
 
 def test_peel_jacket_behind_arm_and_skirt():
@@ -629,6 +708,88 @@ def test_extra_piece_is_named_after_its_neighbour_and_placed_by_depth():
     near[80:120, 100:150] = 0.1                   # farther than both
     front, behind = extras.depth_votes(pieces[0], owner, near)
     assert front == [] and extras.position(pieces[0], front, behind) == ("before", 0, "depth")
+
+
+def test_a_cord_no_label_found_stays_a_piece_and_a_drawn_line_does_not():
+    """Two thin things cross the shirt, cut out of its mask by the split: a
+    cord as wide as a cord is (wider than a drawn line, the colour of neither
+    neighbour) and a dark outline. The line goes to the shirt, as outlines do;
+    the cord is a thing of its own and becomes an extra part, with the shirt
+    running on under it."""
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import fillmerge
+    from autosplit_core.parts import load_pass
+    H, W, src, peel_img, shirt, jacket = _shirt_and_jacket()
+    cord, line = rect(H, W, 300, 307, 150, 450), rect(H, W, 200, 202, 150, 450)
+    src[cord] = (230, 60, 60)             # not the shirt in shadow either: another hue
+    src[line] = (25, 20, 20)
+    root = tempfile.mkdtemp()
+    shirt_mask = rect(H, W, 84, 556, 84, 557) & ~cord & ~line
+    body = _write_pass(os.path.join(root, "body"), W, H, [
+        ("shirt", shirt_mask, src), ("jacket", rect(H, W, 84, 556, 564, 956), src)])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("shirt", rect(H, W, 82, 558, 82, 878), peel_img)])
+    Image.fromarray(peel_img).save(os.path.join(root, "peel.png"))
+    plan = [{"image": os.path.join(root, "peel.png"), "run": run, "parts": {"shirt": ["shirt"]}}]
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, plan, out, log=lambda s_: None)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    assert meta["fill"]["extra_parts"] == ["shirt extra 1"], meta["fill"]["extra_parts"]
+    assert meta["fill"]["rest_pose"]["missing_px"] == 0 and meta["fill"]["rest_pose"]["differs_px"] == 0
+    parts = {p.tag: p for p in load_pass(out)}
+    ex = _on_canvas(parts["shirt extra 1"], H, W)
+    assert (ex[301:306, 160:440, 3] == 255).all() and (ex[301:306, 160:440, :3] == (230, 60, 60)).all()
+    assert (ex[200:202, 150:450, 3] == 0).all()                       # the outline is not part of it
+    sh = _on_canvas(parts["shirt"], H, W)
+    assert (sh[200:202, 160:440, 3] == 255).all()                     # the shirt took its outline back
+    assert (sh[301:306, 160:440, 3] == 255).all()                     # and runs on under the cord, from the peel
+    assert np.abs(sh[301:306, 160:440, :3].astype(int) - shirt).max() <= 12
+
+
+def test_a_braid_on_bare_skin_is_not_claimed_speck_by_speck():
+    """The split found half a torso; the rest of the chest is bare skin no part
+    owns, with a braid lying on it that no label found. The braid is dark with
+    skin-coloured flecks all through it. The torso, built out from an edit
+    that shows the chest bare, claims the skin, and none of the braid: not
+    its flecks either, or the braid's pattern would stay painted on the body."""
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import fillmerge
+    from autosplit_core.parts import load_pass
+    H, W = 640, 1120
+    skin, dark, fleck = (200, 140, 110), (70, 45, 40), (188, 130, 102)
+    src = np.full((H, W, 3), 245, np.uint8)
+    chest = rect(H, W, 100, 540, 100, 900)
+    src[chest] = skin
+    band = rect(H, W, 300, 320, 560, 860)                 # the braid, on the unowned half
+    yy, xx = np.mgrid[0:H, 0:W]
+    src[band] = dark
+    src[band & (((yy // 4) + (xx // 4)) % 2 == 0)] = fleck
+    peel_img = np.full((H, W, 3), 245, np.uint8)
+    peel_img[chest] = skin                                # the edit: the chest without the braid
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [("torso", rect(H, W, 100, 540, 100, 500), src)])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("torso", chest, peel_img)])
+    Image.fromarray(peel_img).save(os.path.join(root, "peel.png"))
+    plan = [{"image": os.path.join(root, "peel.png"), "run": run, "parts": {"torso": ["torso"]}, "claim_unowned": True}]
+    out = os.path.join(root, "filled")
+    lines = []
+    fillmerge.merge([body], src, plan, out, log=lines.append)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    assert meta["fill"]["extra_parts"] == ["torso extra 1"], (meta["fill"]["extra_parts"], lines)
+    assert meta["fill"]["rest_pose"]["missing_px"] == 0 and meta["fill"]["rest_pose"]["differs_px"] == 0
+    parts = {p.tag: p for p in load_pass(out)}
+    ex = _on_canvas(parts["torso extra 1"], H, W)
+    # the whole braid, flecks and all (but for a pixel of fringe on the flecks along its edge)
+    assert (ex[rect(H, W, 302, 318, 562, 858)][:, 3] == 255).all() and (ex[band][:, 3] == 255).mean() > 0.9
+    to = _on_canvas(parts["torso"], H, W)
+    assert (to[chest & ~band][:, 3] == 255).all()         # the bare chest is the torso's now
+    under = to[band][:, :3].astype(int)                   # under the braid: plain skin from the edit, no pattern
+    assert (to[band][:, 3] == 255).all() and np.abs(under - skin).max() <= 12, np.abs(under - skin).max()
 
 
 def test_fill_merge_writes_an_unlabelled_piece_as_its_own_part():

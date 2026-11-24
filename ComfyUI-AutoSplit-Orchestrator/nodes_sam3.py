@@ -24,10 +24,12 @@ try:
     from .autosplit_core import masks as core_masks
     from .autosplit_core import ordering as core_ordering
     from .autosplit_core import sides as core_sides
+    from .autosplit_core import labels as core_labels
 except ImportError:  # imported outside the package (tests, tools)
     from autosplit_core import masks as core_masks
     from autosplit_core import ordering as core_ordering
     from autosplit_core import sides as core_sides
+    from autosplit_core import labels as core_labels
 
 
 class AutoSplitOrchestratorSAM3:
@@ -49,7 +51,7 @@ class AutoSplitOrchestratorSAM3:
                     "default": "head\nhair\ntorso\nleft arm\nright arm\nleft hand\nright hand\nleft leg\nright leg\nleft foot\nright foot",
                     "multiline": True,
                     "placeholder": "Body parts to segment (one per line)",
-                    "tooltip": "One body part per line. These are sent to SAM3 as text prompts for segmentation."
+                    "tooltip": "One part per line, sent to SAM3 as a text prompt. To make one part out of several things, write a group line: waist wrap = red sash + leather belt. Each label on the right is found on its own and the pieces are joined under the name on the left. A piece after ' - ' is cut away: dress = loincloth + braided border - tan skirt."
                 }),
                 "character_name": ("STRING", {
                     "default": "character",
@@ -999,7 +1001,15 @@ class AutoSplitOrchestratorSAM3:
                 print("[AutoSplit-SAM3] crop_transform ignored (%s)" % e)
         pass_name = "facial" if transform else "body"
 
-        parts = [p.strip() for p in part_labels.strip().split("\n") if p.strip()]
+        # plain labels, and group lines ("waist wrap = red sash + belt": one part
+        # from several labels). Names the split derives itself may be pieces too.
+        lr_bases = [("iris" if q in ("iris", "irides") else q.rstrip("s"))
+                    for q in (p.strip().lower() for p in auto_lr_split_parts.strip().split("\n")) if q]
+        derived = ["%s_%s" % (b, sd) for b in lr_bases for sd in ("left", "right")]
+        if cluster_hair_front_back:
+            derived += ["hair_front", "hair_back"]
+        parts, groups, cuts = core_labels.parse_part_list(part_labels, derived)
+        plain = core_labels.plain_lines(part_labels)
         if not parts:
             return ("No parts specified.", image)
 
@@ -1012,7 +1022,7 @@ class AutoSplitOrchestratorSAM3:
         report_lines = [
             "Auto-Split Report (SAM3) for '%s' (%s pass)" % (character_name, pass_name),
             "=" * 50,
-            "Parts requested: %d" % len(parts),
+            "Parts requested: %d" % len(core_labels.part_names(parts, groups, cuts, plain)),
             "",
         ]
 
@@ -1205,6 +1215,9 @@ class AutoSplitOrchestratorSAM3:
                     it["flags"].append("lr_overlap")
                     mate["flags"].append("lr_overlap")
 
+        # group lines: the pieces found become one part
+        items, group_notes = core_labels.merge_groups(items, groups, cuts, plain)
+
         # ------------------------------------------------------------------
         # Phase 2: clean, order, save
         # ------------------------------------------------------------------
@@ -1298,10 +1311,13 @@ class AutoSplitOrchestratorSAM3:
                 "flags": it["flags"],
                 "in_front_of": sorted(e["back"] for e in order["edges"] if e["front"] == part),
             }
+            if it.get("group"):
+                entry["group"] = it["group"]
             metadata_entries.append(entry)
             pbar.update(0)
 
         missing = [it["name"] for it in items if it["mask"] is None]
+        report_lines += group_notes
         for it in items:
             flag_txt = (" [%s]" % ", ".join(it["flags"])) if it["flags"] else ""
             if it["mask"] is None:

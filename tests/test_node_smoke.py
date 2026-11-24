@@ -155,6 +155,48 @@ def test_orchestrator_end_to_end():
     assert "Missing: 1 (cape)" in report, report
 
 
+def test_group_line_makes_one_part_from_several_labels():
+    if torch is None:
+        print("torch missing - skipped")
+        return
+    out = tempfile.mkdtemp()
+    _install_fakes(out)
+    import nodes_sam3
+    node = nodes_sam3.AutoSplitOrchestratorSAM3()
+    img = np.full((H, W, 3), 0.3, np.float32)
+    img[FACE] = (0.86, 0.66, 0.55)
+    img[HAIR] = (0.1, 0.6, 0.4)
+    img[TORSO] = (0.82, 0.58, 0.47)
+    img[SASH] = (0.2, 0.7, 0.3)
+    img[BELT] = (0.35, 0.2, 0.1)
+    depth = np.zeros((H, W), np.float32)
+    depth[HAIR & (np.arange(H)[:, None] < 50)] = 1.0
+    depth[FACE | TORSO] = 0.6
+    model = {"processor": FakeProcessor(), "model": None, "device": "cpu", "dtype": torch.float32}
+    result = node.run_pipeline(
+        torch.from_numpy(img)[None], torch.from_numpy(np.repeat(depth[..., None], 3, 2))[None],
+        model, "hair\ntorso\nhead = face + hair_front - eye\nwaist wrap = sash + belt + buckle", "fake", "smoke",
+        padding=4, confidence_threshold=0.3, occlusion_threshold=0.15, mask_expand_pixels=4,
+        output_mode="alpha_mask", run_id="run2", depth_near="bright")
+    report, _ = result["result"]
+    meta = json.load(open(result["ui"]["autosplit"][0]["metadata"]))
+    tags = {p["tag"]: p for p in meta["parts"]}
+    assert set(tags) == {"head", "hair_back", "torso", "waist wrap"}, list(tags)
+    ww = tags["waist wrap"]
+    # the sash and the belt on it, one part; the belt came back on the retry, the buckle not at all
+    assert ww["area_px"] == int((SASH | BELT).sum()), (ww["area_px"], int((SASH | BELT).sum()))
+    assert [(g["label"], g["found"]) for g in ww["group"]] == [("sash", True), ("belt", True), ("buckle", False)]
+    assert "group_piece_missing" in ww["flags"] and "low_confidence" in ww["flags"]
+    assert ww["z_order"] < tags["torso"]["z_order"]
+    # the head is the face and the hair in front of it (a name the split derives)
+    assert [(g["label"], bool(g.get("cut"))) for g in tags["head"]["group"]] == [("face", False), ("hair_front", False), ("eye", True)]
+    # ... minus the eyes, which are only cut away and so are not parts of their own (checked above)
+    assert int(FACE.sum()) - int((EYE_VL | EYE_VR).sum()) <= tags["head"]["area_px"]
+    assert "GROUP 'waist wrap' = sash (0.70) + belt (0.25) + buckle (not found)" in report, report
+    assert "Parts requested: 4" in report and meta["missing"] == [], (report, meta["missing"])
+
+
 if __name__ == "__main__":
     test_orchestrator_end_to_end()
+    test_group_line_makes_one_part_from_several_labels()
     print("smoke test passed")

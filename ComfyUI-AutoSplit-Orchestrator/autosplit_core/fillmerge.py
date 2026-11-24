@@ -108,6 +108,9 @@ LOWER_PARTS = peel.LOWER_WORDS + ("sash", "belt")
 # a part claims a visible pixel no part owns only where the peel shows the
 # same thing there as the picture (Lab distance below this)
 CLAIM_DE = 20.0
+CLAIM_SHARE = 0.25     # a region is the part's when this share of it fits
+CLAIM_GRAIN = 13       # ... over areas at least this wide (px on a 3200 px picture; 0 = pixel by pixel)
+WIDE_TO_FRONT = False  # True: strips wider than a drawn line that look like neither neighbour go to the part in front
 
 
 def rgb_to_lab(rgb):
@@ -767,6 +770,14 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                                                   - rgb_to_lab(paint[ys, xs]), axis=1) < CLAIM_DE
                     if len(tones) and peel.category(tag) == "body":
                         fits[ys, xs] |= peel.skin_like(src_rgb[c][ys, xs], tones)
+                    # only where it fits over an area, not pixel by pixel: a
+                    # brown braid lying on brown skin has skin-coloured
+                    # pixels all through it, and claiming those leaves the
+                    # braid's pattern painted on the body
+                    if CLAIM_GRAIN:
+                        kg = max(3, px(CLAIM_GRAIN, 3) | 1)
+                        fits = cv2.morphologyEx(fits.astype(np.uint8), cv2.MORPH_OPEN,
+                                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg, kg))).astype(bool)
                     # region by region (without the outlines that string them
                     # together): one that mostly does not fit is an object
                     # with a few pixels of the right colour on it
@@ -775,7 +786,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     n_, lab_ = cv2.connectedComponents(wide_.astype(np.uint8), connectivity=8)
                     for j_ in range(1, n_):
                         isl = lab_ == j_
-                        if (fits & isl).sum() >= 0.25 * isl.sum():
+                        if (fits & isl).sum() >= CLAIM_SHARE * isl.sum():
                             keep_ |= fits & isl
                     claim[c] = keep_
                 if claim.any():
@@ -792,7 +803,12 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
     if strips is not None:
         # the strips still free (outlines, the soft step between two colours)
         # go to the part in front
-        for i, n in gapfill.take_front(owner, strips, body_idx, reach).items():
+        # ... but not the wider ones: a strip too wide to be a drawn line that
+        # looks like neither of its neighbours is a thing of its own (a cord,
+        # a braid, a strap no label found), and stays one
+        lines_ = strips if WIDE_TO_FRONT else strips & ~cv2.dilate(
+            (wide & (owner < 0)).astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        for i, n in gapfill.take_front(owner, lines_, body_idx, reach).items():
             gap_px[btf[i][0]] = gap_px.get(btf[i][0], 0) + n
         log("gaps: %d px of thin unowned strips handed to %d parts%s" % (
             sum(gap_px.values()), len(gap_px), " (inked art)" if inked else ""))

@@ -392,7 +392,7 @@ def _unsided(tag):
 
 
 def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_peels=True,
-         build_torso=True):
+         build_torso=True, lines=None):
     """Peel jobs for a split.
 
     btf     [(tag, mask)] back to front, full-picture masks
@@ -400,6 +400,10 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     facial  tags of the facial pass (never peel targets)
     build_torso  when the split has no torso, build one from the base-body
             edit (a new part, see NEW_TORSO)
+    lines   {tag: group line} for parts the split joined from several labels
+            ("waist wrap = red sash + belt"): an edit is split with the same
+            line, so the part comes back under its own name whatever prompts
+            it is made of
     Returns a list of jobs: {name, kind, prompt, sam_labels, parts, targets,
     removes, anchors?, colour?, new_parts?, hard?} plus rule entries
     ({"hull": ...}) in tools/peel_merge.py plan format (paths are added by
@@ -409,6 +413,11 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     owner, names = ownership.owner_map(btf)
     vis = {n: owner == i for i, n in enumerate(names)}
     cats = {n: ("facial" if n in facial else category(n)) for n in names}
+    lines = lines or {}
+
+    def ask(labels):
+        """What an edit is split with: a grouped part by its group line."""
+        return [lines.get(s_, s_) for s_ in labels]
     # colour words only for clothing and hair: "the brown right hand" misleads
     desc = {n: describe(n, rgb[vis[n]] if vis[n].any() and cats[n] in ("garment", "hair") else None)
             for n in names}
@@ -485,7 +494,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                        " position, size, proportions, face, hair, skin tone, line style and flat"
                        " cartoon shading, and the same plain background."
                        % (join_names([desc[c] for c in clothes]), base_layer)),
-"sam_labels": sam, "parts": parts, "claim_unowned": True,
+"sam_labels": ask(sam), "parts": parts, "claim_unowned": True,
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",
             "targets": bare + list(new_parts), "removes": clothes, "new_parts": new_parts,
@@ -536,7 +545,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                 "name": "garment_" + word, "kind": "garment",
                 "prompt": garment_prompt(target, sp["cloth"], sp["limbs"], sp["arms_off"], plural=pair),
                 "hard": any(limb_word(c) in BIG_LIMB_WORDS for c in sp["limbs"]),
-                "sam_labels": sp["sam"], "parts": sp["parts"],
+                "sam_labels": ask(sp["sam"]), "parts": sp["parts"],
                 "targets": sp["tags"], "removes": sp["front"],
             })
 
@@ -641,5 +650,9 @@ def plan_runs(runs, rgb, base_layer=BASE_LAYER, build_torso=True):
     for f in runs:
         parts += load_pass(f)
     btf = [(p.tag, p.full_mask(W, H)) for p in back_to_front(parts)]
+    from . import labels
+    lines = {p.tag: labels.line(p.tag, [g["label"] for g in p.meta["group"] if not g.get("cut")],
+                                [g["label"] for g in p.meta["group"] if g.get("cut")])
+             for p in parts if p.meta.get("group")}
     return plan(btf, rgb, facial={p.tag for p in parts if p.facial}, base_layer=base_layer,
-                build_torso=build_torso)
+                build_torso=build_torso, lines=lines)
