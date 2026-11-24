@@ -118,6 +118,26 @@ def test_prior_rank_handles_suffixes_and_unknowns():
     assert r("hair_back") > r("torso") > r("hair_front")
 
 
+def test_what_is_worn_on_a_limb_is_drawn_in_front_of_it():
+    w, r = ordering.worn_on, ordering.prior_rank
+    assert w("left leg armor", "left leg") and w("arm guard", "right arm")
+    assert w("right_leg_wrap", "right leg") and w("left shin brace", "left shin")
+    assert not w("left leg armor", "right leg")          # the other side's
+    assert not w("left upper arm", "left arm")           # a piece of the limb, not worn on it
+    assert not w("left leg", "left leg armor")
+    assert r("left leg armor") < r("left leg") and r("right arm guard") < r("right upper arm")
+    assert r("waist wrap") < r("skirt")
+    # armour below a bare thigh: the two only touch, and the depth map calls the
+    # thigh nearer. The names settle it, so the fill can run the leg under.
+    img = np.full((120, 80, 3), 235, np.uint8)
+    leg = np.zeros((120, 80), bool); leg[10:60, 25:55] = True
+    arm = np.zeros((120, 80), bool); arm[60:110, 22:58] = True
+    img[leg] = (190, 120, 90); img[arm] = (70, 90, 80)
+    near = np.zeros((120, 80), np.float32); near[leg] = 0.9; near[arm] = 0.3
+    res = ordering.compute_order(img, {"right leg": leg, "right leg armor": arm}, near=near)
+    assert res["z_order"]["right leg armor"] < res["z_order"]["right leg"], res["edges"]
+
+
 # -------------------------------------------------------------- drawing --
 def test_merge_puts_facial_parts_in_front_of_face_only():
     body = [{"tag": "hair_back"}, {"tag": "torso"}, {"tag": "face"}, {"tag": "hair_front"}]

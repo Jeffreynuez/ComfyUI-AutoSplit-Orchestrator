@@ -48,7 +48,9 @@ PRIOR_GROUPS = [
     ("face head ear ears", 8),
     ("sash belt strap straps brace braces bracelet glove gloves cuff cuffs scarf necklace "
      "neckwear tie collar bag pouch holster armband wristband badge weapon sword shield "
-     "shoe shoes boot boots sandal sandals footwear sock socks legwarmer legwarmers", 10),
+     "shoe shoes boot boots sandal sandals footwear sock socks legwarmer legwarmers "
+     "armor armour guard guards greave greaves bracer bracers vambrace vambraces gauntlet "
+     "gauntlets wrap wraps band bands pad pads", 10),
     ("arm arms forearm sleeve sleeves shoulder shoulders", 11),
     ("hand hands fist finger fingers handwear", 11.5),  # wrist tucks under the cuff
     ("jacket coat vest cape cloak topwear outerwear hoodie", 12),
@@ -67,6 +69,9 @@ PHRASES = {
     "under shirt": 13, "upper arm": 11, "lower arm": 11,
 }
 UNKNOWN_RANK = 9  # unknown things are usually props or clothing details on top
+_WORN = set(PRIOR_GROUPS[7][0].split())                       # things worn on a body part
+_BODY = set(" ".join(v for v, r in PRIOR_GROUPS if r in (8, 11, 11.5, 15, 16, 17)).split())
+assert "strap" in _WORN and "leg" in _BODY
 
 _LR = re.compile(r"\b(left|right|l|r)\b")
 
@@ -75,6 +80,26 @@ def _norm(tag):
     t = tag.lower().replace("_", " ").replace("-", " ")
     t = _LR.sub(" ", t)
     return " ".join(t.split())
+
+
+def _side(tag):
+    m = re.search(r"\b(left|right)\b", tag.lower().replace("_", " "))
+    return m.group(1) if m else None
+
+
+def worn_on(a, b):
+    """True when `a` names something worn on the body part `b` names: 'left
+    leg armor' on 'left leg', 'arm guard' on 'right arm'. Such a part is drawn
+    in front of the body part whatever the picture's depth says: where the two
+    meet they are neighbours along the limb, not layers, and the fill has to
+    know the limb runs on underneath."""
+    sa, sb = _side(a), _side(b)
+    if sa and sb and sa != sb:
+        return False
+    wa, wb = set(_norm(a).split()), set(_norm(b).split())
+    if not wb or not wb < wa or not wb <= _BODY:
+        return False
+    return bool((wa - wb) & _WORN)
 
 
 def prior_rank(tag):
@@ -204,6 +229,13 @@ def compute_order(rgb, masks, near=None, analysis_max=1024, min_overlap=25,
             ov = filled[a] & filled[b]
             n = int(ov.sum())
             touching = int((near_zone[a] & filled[b]).sum())
+            if worn_on(a, b) or worn_on(b, a):
+                # settled by the names, overlapping or not
+                front, back = (a, b) if worn_on(a, b) else (b, a)
+                cand.append({"front": front, "back": back, "confidence": 1.0,
+                             "overlap_px": int(round(max(n, touching) / (s * s))),
+                             "cues": {"worn": 1.0}})
+                continue
             if n < min_overlap and touching < min_overlap:
                 continue
             cues, score, wsum = {}, 0.0, 0.0
