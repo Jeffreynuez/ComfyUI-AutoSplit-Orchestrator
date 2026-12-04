@@ -9,8 +9,9 @@ pixels, with nothing written for a particular character:
 
   base body   bare body parts (visible pixels look like skin) covered by
               clothes: one edit removes what the character wears below the
-              head and leaves the body in a plain top and briefs (the usual
-              rig convention for a base body; set it with base_layer)
+              head and leaves the body in a plain bandeau and high-waisted
+              briefs in the outfit's accent colour (a rig convention for a
+              base body; set it with base_layer)
   torso       a split of a clothed character often has no torso at all (no
               label finds one under a tunic). The base-body edit shows it, so
               the same job builds it as a new part: the visible neck and
@@ -179,6 +180,32 @@ def colour_name(lab):
     else:
         return "pink" if L > 60 else "magenta"
     return ("dark " + base if L < 35 else "light " + base if L > 75 else base)
+
+
+def accent_colour(rgb_pixels, min_chroma=40.0, min_share=0.02):
+    """The accent colour of an outfit: the most common strong colour among
+    its pixels (the red of a sash on an outfit of leather, fur and cloth), as
+    a colour word, or None when nothing in it is strongly coloured. Browns
+    and creams are too muted to count: they are what the accent stands out
+    from."""
+    if rgb_pixels is None or len(rgb_pixels) < 200:
+        return None
+    lab = _lab(np.asarray(rgb_pixels).reshape(-1, 3))
+    C = np.hypot(lab[:, 1], lab[:, 2])
+    strong = lab[C >= min_chroma]
+    if len(strong) < max(200, min_share * len(lab)):
+        return None
+    hue = np.degrees(np.arctan2(strong[:, 2], strong[:, 1])) % 360
+    hist = np.bincount((hue // 15).astype(int) % 24, minlength=24).astype(float)
+    wide = hist + np.roll(hist, 1) + np.roll(hist, -1)          # a colour spreads over neighbouring hues
+    k = int(np.argmax(wide))
+    d = np.abs((hue - (15 * k + 7.5) + 180) % 360 - 180)
+    return colour_name(np.median(strong[d <= 22.5], axis=0))
+
+
+def base_layer_text(base_layer, colour=None):
+    """The base layer wording with {colour} filled in (or dropped)."""
+    return " ".join((base_layer or BASE_LAYER).replace("{colour}", colour or "").split())
 
 
 def colour_word(rgb_pixels, min_uniform=0.45):
@@ -353,7 +380,11 @@ def coverers(btf, owner, vis, i, expand=0.25, touch_frac=0.02, min_px=300):
 
 KEEP = (" Keep everything else exactly the same: the same pose, position, size, proportions,"
         " colours, line style and flat cartoon shading, and the same plain background.")
-BASE_LAYER = "a simple plain sports top and simple plain briefs"
+# what the base body wears. {colour} is filled in from the picture: the
+# outfit's accent colour (see accent_colour), or nothing when it has none
+BASE_LAYER = ("a plain {colour} bandeau top and plain {colour} high-waisted boyshort briefs with a"
+              " straight waistband at the natural waist that covers the navel and a low, straight leg"
+              " line that covers the hips")
 NO_ARMS = ("Remove both of the character's arms completely, from the shoulders down, together with"
            " the sleeves, cuffs and hands, as if the character had no arms.")
 
@@ -465,7 +496,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
         parts = {n: [n] for n in bare}
         sam = list(bare)
         torso = [n for n in bare if any(w in _words(n) for w in ("torso", "chest", "body"))]
-        under = ["underwear", "sports top", "bra", "briefs", "bikini bottom"]
+        under = ["underwear", "bandeau", "sports top", "bra", "briefs", "bikini bottom", "shorts"]
         has_neck = any(cats[n] == "body" and "neck" in _words(n) for n in names)
         if torso:
             extra = under + ([] if has_neck else ["neck"])
@@ -487,13 +518,18 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                 ends = [m for m in names if limb_word(m) == end and sd and sd[0] in _words(m)]
                 if ends:
                     exclude[n] = ends
+        # the base layer in the outfit's accent colour, as a rigger paints it
+        worn = [rgb[vis[c]] for c in clothes if vis[c].any()]
+        accent = accent_colour(np.concatenate(worn)) if worn and "{colour}" in (base_layer or BASE_LAYER) else None
+        wears = base_layer_text(base_layer, accent)
         jobs.append({
-            "name": "base_body", "kind": "base body", "exclude": exclude,
+            "name": "base_body", "kind": "base body", "exclude": exclude, "base_layer": wears,
             "prompt": ("Edit this 2D character illustration. Remove %s, so that the character's"
                        " plain base body is visible, wearing only %s. Keep exactly the same pose,"
-                       " position, size, proportions, face, hair, skin tone, line style and flat"
-                       " cartoon shading, and the same plain background."
-                       % (join_names([desc[c] for c in clothes]), base_layer)),
+                       " position, size, proportions, body build, face, hair, skin tone, art style"
+                       " and brushwork, and the same plain background. Paint the uncovered skin"
+                       " smooth, with the same soft, simple shading as the skin that already shows."
+                       % (join_names([desc[c] for c in clothes]), wears)),
 "sam_labels": ask(sam), "parts": parts, "claim_unowned": True,
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",

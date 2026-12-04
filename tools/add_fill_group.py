@@ -40,7 +40,9 @@ WIDGETS = [  # in INPUT_TYPES order (widgets only)
     "Flux2\\flux-2-klein-4b-fp8.safetensors",               # klein_4b
     "qwen_3_4b_fp8_mixed.safetensors",                      # klein_4b_text_encoder
     "Flux2\\flux2-vae.safetensors",                         # edit_vae
-    "a simple plain sports top and simple plain briefs",    # base_layer
+    ("a plain {colour} bandeau top and plain {colour} high-waisted boyshort briefs with a straight"
+     " waistband at the natural waist that covers the navel and a low, straight leg line that covers"
+     " the hips"),                                           # base_layer (peel.BASE_LAYER)
     7,      # edit_seed
     0,      # steps (0 = the model's own)
     1.5,    # megapixels

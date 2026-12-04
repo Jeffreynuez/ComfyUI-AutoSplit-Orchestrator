@@ -109,7 +109,7 @@ LOWER_PARTS = peel.LOWER_WORDS + ("sash", "belt")
 # same thing there as the picture (Lab distance below this)
 CLAIM_DE = 20.0
 CLAIM_SHARE = 0.25     # a region is the part's when this share of it fits
-ISLAND_GAP = 12        # a built part's hidden islands this close are one (px on a 3200 px picture)
+ISLAND_GAP = 12        # hidden islands this close are one, for a part joined from several shapes (px on a 3200 px picture)
 CLAIM_GRAIN = 13       # ... over areas at least this wide (px on a 3200 px picture; 0 = pixel by pixel)
 WIDE_TO_FRONT = False  # True: strips wider than a drawn line that look like neither neighbour go to the part in front
 
@@ -592,6 +592,41 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         owned0[tag] = int(mask.sum())
         return lut
 
+    def move_part(tag, di):
+        """Give the body part `tag` the draw index `di`: the parts between
+        its old place and the new one move by one, and the draw order and the
+        lookups follow. Who shows where (the owner map) stays as it is, so
+        this is only safe before any hidden paint is made. Returns the lookup
+        table old index + 1 -> new index."""
+        q0 = part_of[tag]
+        old_di = q0.draw_index
+        if old_di is None or old_di == di:
+            return np.arange(-1, len(order), dtype=np.int32)
+        lo, hi, step_ = (old_di + 1, di, -1) if di > old_di else (di, old_di - 1, 1)
+
+        def shift(v):
+            return v + step_ if v is not None and lo <= v <= hi else v
+        for q in order:
+            if not q.facial and q is not q0:
+                q.draw_index = shift(q.draw_index)
+                q.meta["draw_index"] = q.draw_index
+        for e in meta["parts"]:
+            if e.get("tag") != tag and e.get("draw_index") is not None:
+                e["draw_index"] = shift(e["draw_index"])
+        q0.draw_index = q0.meta["draw_index"] = di
+        entries[tag]["draw_index"] = di
+        old = [q.tag for q in order]
+        order[:] = back_to_front(order)
+        new_i = {q.tag: i for i, q in enumerate(order)}
+        lut = np.array([-1] + [new_i[t] for t in old], np.int32)
+        owner[...] = lut[owner + 1]
+        masks = dict(btf)
+        btf[:] = [(q.tag, masks[q.tag]) for q in order]
+        names_idx.clear()
+        names_idx.update(new_i)
+        body_idx[:] = [i for i, q in enumerate(order) if not q.facial]
+        return lut
+
     def peel_shapes(step):
         """{label: mask} of a peel step's split; {} when it found nothing."""
         found = {}
@@ -600,6 +635,100 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 found.setdefault(p.tag, np.zeros((H, W), bool))
                 found[p.tag] |= p.full_mask(W, H)
         return found
+
+    def built_trunk(tag, A, img, peeled, step):
+        """A built torso's shape with a rigger's outline (rigfill.trunk)."""
+        i = names_idx[tag]
+        mine = set(step["parts"][tag])
+        blocked = np.zeros((H, W), bool)
+        for s_, m_ in peeled.items():
+            if s_ not in mine:
+                blocked |= m_
+
+        def in_edit(q):
+            m = np.zeros((H, W), bool)
+            for s_ in step["parts"].get(q.tag, [q.tag]):
+                if s_ in peeled:
+                    m |= peeled[s_]
+            return m if m.any() else q.full_mask(W, H)
+        neck, arms = None, {}
+        for q in order:
+            if q.facial or q.tag == tag or q.tag not in names_idx:
+                continue
+            if peel.category(q.tag) not in ("body", "hair"):
+                continue
+            blocked |= owner == names_idx[q.tag]
+            if "neck" in peel._words(q.tag):
+                neck = in_edit(q)                     # the torso runs on under the neck
+                blocked |= neck
+            elif peel.limb_word(q.tag) == "arm":
+                # of the pieces of one arm (upper arm, arm guard) the top one has the shoulder
+                side = next((w for w in peel._words(q.tag) if w in ("left", "right")), "")
+                m = in_edit(q)
+                blocked |= m
+                if m.any() and (side not in arms or np.nonzero(m)[0].mean() < arms[side][1]):
+                    arms[side] = (m, float(np.nonzero(m)[0].mean()), names_idx[q.tag] > i)
+        # an arm drawn in front of the torso turns on a shoulder the torso holds
+        front = {sd: m for sd, (m, _, ahead) in arms.items() if ahead}
+        # the torso grows into bare body only, not into a strand of hair beside the neck
+        figure = rigfill.picture_silhouette(img)
+        body = figure.copy()
+        if len(tones):
+            body &= peel.skin_like(img.reshape(-1, 3), tones).reshape(H, W) | A
+        plain = rigfill.trunk(A, body, blocked, (), neck, reach=px(60, 8), grain=px(13, 3), figure=figure)
+        out = rigfill.trunk(A, body, blocked, list(front.values()), neck, reach=px(60, 8), grain=px(13, 3),
+                            figure=figure)
+        # bare skin the picture shows inside the torso's outline that the split
+        # gave to an arm (a "shoulder" that reaches onto the chest): the edit
+        # shows the body without its clothes, so its split says where the arm
+        # ends. An arm behind the torso gives up all it holds there; one in
+        # front keeps what the edit calls arm.
+        took = 0
+        for q in order:
+            if q.facial or q.tag == tag or peel.category(q.tag) != "body" or peel.limb_word(q.tag) != "arm":
+                continue
+            j = names_idx[q.tag]
+            give = (owner == j) & plain
+            if j > i:
+                give &= ~in_edit(q)
+            if len(tones) and give.any():
+                ok = np.zeros((H, W), bool)
+                ok[give] = peel.skin_like(src_rgb[give], tones)
+                give &= ok
+            if give.sum() >= px(40, 10) ** 2 // 4:
+                owner[give] = i
+                took += int(give.sum())
+        moved = []
+        if took:
+            # solid under the skin it shows: where that skin reaches past the
+            # edit's outline (the far shoulder under its strap), the torso
+            # goes on beneath the parts in front
+            kc = px(45, 7) | 1
+            whole = out | (owner == i)
+            out |= cv2.morphologyEx(whole.astype(np.uint8), cv2.MORPH_CLOSE,
+                                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc))).astype(bool) & figure
+        # a garment the split drew behind the torso's place that lies on the
+        # torso as it now is (a strap over the far shoulder) is in front of it
+        whole = out | (owner == i)
+        rank = ordering.prior_rank(tag)
+        for q in list(order):
+            if q.facial or q.tag == tag or q.draw_index is None or q.draw_index > part_of[tag].draw_index:
+                continue
+            if peel.category(q.tag) != "garment" or ordering.prior_rank(q.tag) >= rank:
+                continue
+            mine_ = owner == names_idx[q.tag]
+            n_on = int((mine_ & whole).sum())
+            if n_on >= max(px(40, 10) ** 2 // 4, 0.1 * mine_.sum()):
+                move_part(q.tag, part_of[tag].draw_index)
+                moved.append(q.tag)
+        if moved:
+            log("draw order: %s moved in front of the built '%s' (they lie on it)" % (
+                ", ".join("'%s'" % t for t in moved), tag))
+        log("built '%s': outline %d px (the edit's shapes %d px%s%s%s)" % (
+            tag, int(out.sum()), int(A.sum()), ", under the neck" if neck is not None else "",
+            ", shoulder of the %s arm" % " and ".join(sorted(front)) if front else "",
+            ", %d px of chest and shoulder skin taken back from the arms" % took if took else ""))
+        return out
 
     # ---- parts the split does not have --------------------------------------
     # a peel shows a part no label found (the torso of a clothed character):
@@ -641,6 +770,14 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                                                        "placed": where}})
             built_tags.append(tag)
             log("new part: '%s', built from %s, %s" % (tag, os.path.basename(step["image"]), where))
+            if peel._has(tag, peel.TORSO_WORDS):
+                # a neck sits on the torso: the torso runs on under it, so the
+                # neck is drawn in front (the split had no torso to weigh it against)
+                for q in list(order):
+                    if (not q.facial and q.draw_index is not None and "neck" in peel._words(q.tag)
+                            and peel.category(q.tag) == "body" and q.draw_index < part_of[tag].draw_index):
+                        move_part(q.tag, part_of[tag].draw_index)
+                        log("draw order: '%s' moved in front of the built '%s'" % (q.tag, tag))
 
     # ---- every visible pixel to one part ------------------------------------
     # the thin strips the split leaves between parts: each part takes back its
@@ -708,6 +845,8 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     A |= peeled[s]
             if not A.any():
                 continue
+            if tag in built_tags and peel._has(tag, peel.TORSO_WORDS):
+                A = built_trunk(tag, A, img, peeled, step)
             shapes.setdefault(tag, np.zeros((H, W), bool))
             shapes[tag] |= A
             i = names_idx[tag]
@@ -945,8 +1084,10 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             if not flat and not raw_colour:
                 claim[c] &= de < CLAIM_DE         # only where the peel shows what the picture shows
         keep = keep_islands(hidden | claim, P, A.sum(), min_island, reach=px(3, 2),
-                            # a built part is joined from several of the edit's shapes
-                            gap=px(ISLAND_GAP, 3) if tag in built_tags else 0)
+                            # a part joined from several of the edit's shapes (a torso:
+                            # chest, bandeau, belly, briefs) has seams between them
+                            gap=px(ISLAND_GAP, 3) if tag in built_tags or len(step["parts"].get(tag, [])) > 1
+                            else 0)
         hidden &= keep
         claim &= keep
         if given is not None:

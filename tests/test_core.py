@@ -247,7 +247,8 @@ def test_peel_plan_from_a_split():
     assert "skirt" in base["removes"] and "under shirt" in base["removes"]
     assert "underwear" in base["parts"]["torso"]
     assert base["exclude"] == {}                                 # no foot in this scene
-    assert "sports top" in base["prompt"]                      # never a topless base body
+    assert "bandeau top" in base["prompt"] and "{colour}" not in base["prompt"]   # never a topless base body
+    assert "soft, simple shading" in base["prompt"]
     skirt_job = next(j for j in jobs if j.get("name") == "garment_skirt")
     assert "the light green sash that lies over the green skirt" in skirt_job["prompt"]
     assert not skirt_job["hard"] and "model" not in skirt_job    # the node picks the model, not the plan
@@ -333,6 +334,34 @@ def test_plan_splits_an_edit_with_the_group_line_of_a_grouped_part():
     # the edit is split with the same line, so the part comes back as "waist wrap"
     assert line in job["sam_labels"] and "waist wrap" not in job["sam_labels"]
     assert job["parts"]["waist wrap"][0] == "waist wrap"
+
+
+def test_base_layer_takes_the_outfits_accent_colour():
+    rng = np.random.default_rng(5)
+    leather = np.clip(rng.normal((110, 80, 50), 6, (6000, 3)), 0, 255).astype(np.uint8)     # browns: muted
+    cloth = np.clip(rng.normal((225, 215, 185), 6, (5000, 3)), 0, 255).astype(np.uint8)     # cream
+    sash = np.clip(rng.normal((120, 20, 20), 6, (1500, 3)), 0, 255).astype(np.uint8)        # the accent
+    assert peel.accent_colour(np.concatenate([leather, cloth, sash])) == "dark red"
+    assert peel.accent_colour(np.concatenate([leather, cloth])) is None                    # nothing stands out
+    assert peel.accent_colour(sash[:50]) is None
+    t = peel.base_layer_text(peel.BASE_LAYER, "dark red")
+    assert t.startswith("a plain dark red bandeau top and plain dark red high-waisted boyshort briefs")
+    assert peel.base_layer_text(peel.BASE_LAYER, None).startswith("a plain bandeau top and plain high-waisted boyshort briefs")
+    assert peel.base_layer_text("plain grey shorts", "dark red") == "plain grey shorts"     # the user's wording as typed
+    # in a plan: a skin torso under a brown shirt with a red sash on it
+    H, W = 240, 200
+    rgb = np.full((H, W, 3), 80, np.uint8)
+    face, torso = rect(H, W, 10, 50, 70, 130), rect(H, W, 50, 200, 60, 140)
+    shirt, sash_m = rect(H, W, 60, 190, 55, 145), rect(H, W, 120, 140, 55, 145)
+    rgb[face] = rgb[torso] = (225, 160, 135)
+    rgb[shirt] = (110, 80, 50)
+    rgb[sash_m] = (120, 20, 20)
+    jobs = peel.plan([("torso", torso), ("face", face), ("shirt", shirt), ("sash", sash_m)], rgb)
+    base = next(j for j in jobs if j.get("name") == "base_body")
+    assert "plain dark red bandeau top" in base["prompt"] and base["base_layer"].count("dark red") == 2
+    base = next(j for j in peel.plan([("torso", torso), ("face", face), ("shirt", shirt), ("sash", sash_m)], rgb,
+                                     base_layer="plain grey shorts") if j.get("name") == "base_body")
+    assert "wearing only plain grey shorts." in base["prompt"]
 
 
 def test_peel_jacket_behind_arm_and_skirt():
@@ -746,6 +775,44 @@ def test_a_cord_no_label_found_stays_a_piece_and_a_drawn_line_does_not():
     assert (sh[200:202, 160:440, 3] == 255).all()                     # the shirt took its outline back
     assert (sh[301:306, 160:440, 3] == 255).all()                     # and runs on under the cord, from the peel
     assert np.abs(sh[301:306, 160:440, :3].astype(int) - shirt).max() <= 12
+
+
+def test_limb_ball_is_the_end_of_the_limb_nearest_the_torso():
+    H, W = 200, 120
+    arm = rect(H, W, 30, 170, 40, 80)                      # hangs down, 40 wide
+    ball = rigfill.limb_ball(arm, toward=(60, 0))
+    ys = np.nonzero(ball)[0]
+    assert ball.any() and (ball & ~arm).sum() == 0
+    assert ys.min() == 30 and 55 <= ys.max() <= 80        # the top of it, about one thickness deep
+    low = rigfill.limb_ball(arm, toward=(60, 199))
+    assert np.nonzero(low)[0].max() == 169 and np.nonzero(low)[0].min() >= 120
+
+
+def test_trunk_gives_a_built_torso_a_riggers_outline():
+    """The edit's split calls a block 'torso'. Next to it lie: unclaimed skin
+    along the shoulder line, a neck standing in a notch, an arm drawn in
+    front, an arm drawn behind, and a thin wedge of skin running off to the
+    side. The outline takes the shoulder line, runs straight across under the
+    neck (inside the neck only), takes the front arm's shoulder and nothing
+    of the other arm, and leaves the wedge."""
+    H, W = 320, 320
+    torso = rect(H, W, 80, 300, 100, 220)
+    torso[80:110, 140:180] = False                         # the notch the neck stands in
+    neck = rect(H, W, 40, 110, 140, 180)
+    band = rect(H, W, 62, 80, 100, 220) & ~neck            # skin along the shoulders no label claimed
+    arm_front = rect(H, W, 70, 260, 50, 100)
+    arm_back = rect(H, W, 70, 260, 220, 270)
+    wedge = rect(H, W, 150, 156, 270, 315)                 # runs off past the far arm
+    body = torso | neck | band | arm_front | arm_back | wedge
+    blocked = neck | arm_front | arm_back
+    out = rigfill.trunk(torso, body, blocked, arms=[arm_front], neck=neck, reach=30, grain=7, figure=body)
+    assert (out & torso).sum() == torso.sum()
+    assert out[70, 110] and out[70, 210]                   # the shoulder line
+    assert out[95, 160] and not out[60, 160]               # under the neck, to the line across, no further up
+    assert out[85, 60] and not out[240, 75]                # the front arm's shoulder, not the arm
+    assert not (out & arm_back).any() and not (out & wedge).any()
+    plain = rigfill.trunk(torso, body, blocked, arms=(), neck=neck, reach=30, grain=7, figure=body)
+    assert not (plain & arm_front).any()
 
 
 def test_hidden_islands_across_a_seam_are_one_for_a_built_part():

@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--source", required=True)
     ap.add_argument("--name", default=None, help="label for this fill (default: a timestamp)")
     ap.add_argument("--base-layer", default=None,
-                    help="what the base body wears (default: a simple plain sports top and briefs)")
+                    help="what the base body wears (default: a plain bandeau and high-waisted briefs in the outfit's accent colour)")
     ap.add_argument("--model", choices=sorted(peel_plan.MODELS), default=peel_plan.DEFAULT_MODEL,
                     help="the edit model for every peel; default: %(default)s")
     ap.add_argument("--out", default=None, help="filled body pass folder (default: next to the body pass)")

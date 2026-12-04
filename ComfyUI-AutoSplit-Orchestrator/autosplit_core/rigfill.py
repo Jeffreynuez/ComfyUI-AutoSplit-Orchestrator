@@ -8,6 +8,14 @@ it moves.
                under the torso / jacket at the shoulder, the neck up behind
                the head. The child's edge where it meets the parent is swept
                toward the parent by a share of the child's thickness.
+  trunk        a torso built from an edit (the split found none under the
+               clothes) gets a rigger's outline: it takes the body next to
+               it that no label claimed (the shoulder line, the seam between
+               chest and briefs), bridges the notch under the neck, and
+               takes the ball of an arm drawn in front of it, so the arm
+               has a shoulder to turn on. On Jeffrey's Jorra rig (Nov 2026)
+               the torso holds the near shoulder whole and runs straight
+               across under the neck.
   back panel   an open or wrap-around garment gets a separate back layer
                behind the body (jacket back, skirt back), inside its own
                outline, painted in the garment's deep interior shadow.
@@ -94,6 +102,127 @@ def underlap(child, parent, allowed, length_frac, touch_px=4, step=3):
     out = np.zeros_like(child)
     out[y0:y1, x0:x1] = stub
     return out
+
+
+def _fill_holes(mask):
+    inv = (~mask).astype(np.uint8)
+    _, lab = cv2.connectedComponents(inv, connectivity=4)
+    edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    return mask | ~np.isin(lab, edge)
+
+
+def limb_ball(limb, toward, centre=0.45, radius=0.62):
+    """The ball at a limb's end: its pixels inside a disc on its main axis,
+    at the end nearest the point `toward` (x, y). The disc's centre sits
+    `centre` limb-thicknesses in from that end and its radius is `radius`
+    thicknesses, so a hanging upper arm gives its shoulder, cut round below."""
+    out = np.zeros_like(limb)
+    ys, xs = np.nonzero(limb)
+    if len(xs) < 20:
+        return out
+    pts = np.column_stack([xs, ys]).astype(np.float32)
+    mean = pts.mean(0)
+    axis = np.linalg.svd(pts - mean, full_matrices=False)[2][0]
+    t = (pts - mean) @ axis
+    if (np.asarray(toward, np.float32) - mean) @ axis < 0:
+        axis, t = -axis, -t
+    th = thickness(limb)
+    c = mean + axis * (float(t.max()) - centre * th)
+    keep = np.hypot(pts[:, 0] - c[0], pts[:, 1] - c[1]) <= radius * th
+    out[ys[keep], xs[keep]] = True
+    return out
+
+
+def _under_neck(torso, neck, margin=12):
+    """Straight across under the neck: the neck's pixels below the line from
+    the torso's top on one side of the neck to its top on the other."""
+    out = np.zeros_like(torso)
+    H, W = torso.shape
+    # where the neck stands on the torso
+    foot = neck & cv2.dilate(torso.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    if not foot.any():
+        return out
+    xs = np.nonzero(foot.any(axis=0))[0]
+    xl, xr = int(xs.min()), int(xs.max())
+
+    def top(x0, x1):
+        cols = torso[:, max(0, x0):min(W, x1)]
+        cols = cols[:, cols.any(axis=0)]
+        return float(np.median(np.argmax(cols, axis=0))) if cols.shape[1] else None
+    yl, yr = top(xl - margin, xl), top(xr + 1, xr + 1 + margin)
+    if yl is None or yr is None or xr <= xl:
+        return out
+    yy = np.arange(H)[:, None]
+    line = yl + (yr - yl) * (np.arange(xl, xr + 1) - xl) / float(xr - xl)
+    out[:, xl:xr + 1] = (yy >= line[None, :]) & neck[:, xl:xr + 1]
+    return out & ~torso
+
+
+def trunk(shape, body, blocked, arms=(), neck=None, reach=60, grain=13, figure=None):
+    """A rigger's outline for a torso built from an edit.
+
+    shape    what the edit's split calls torso, chest and underwear, joined
+    body     the edit's character silhouette
+    blocked  where the torso may not grow: the other body parts and the hair
+    arms     shapes of the arms drawn in front of the torso
+    neck     the neck's shape, when there is one (the torso runs on under it)
+    reach    how far it grows into unclaimed body next to it, in pixels
+    grain    spikes thinner than this are dropped
+    figure   the edit's whole silhouette: a hole is only filled where the
+             figure is (the gap between an arm and the side stays a gap)
+
+    Returns the new shape (the old one plus what was added, cleaned)."""
+    if cv2 is None or not shape.any():
+        return shape
+    free = body & ~blocked
+    # it grows at the top only, into the shoulder line: lower down the skin
+    # next to it is a forearm or a hand hanging at the hip
+    ys = np.nonzero(shape.any(axis=1))[0]
+    free[int(ys.min() + 0.3 * (ys.max() - ys.min())):] = False
+    # the seams between the edit's shapes (chest, bandeau, belly, briefs)
+    ks = max(3, int(grain) | 1)
+    shape = shape | (cv2.morphologyEx(shape.astype(np.uint8), cv2.MORPH_CLOSE,
+                                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ks, ks))).astype(bool)
+                     & body & ~blocked)
+    cur, k3 = shape.copy(), np.ones((3, 3), np.uint8)
+    for _ in range(int(reach)):                      # grow, a pixel at a time, staying on the body
+        new = cv2.dilate(cur.astype(np.uint8), k3).astype(bool) & free & ~cur
+        if not new.any():
+            break
+        cur |= new
+    solid = (lambda m: _fill_holes(m) & (figure | m)) if figure is not None else _fill_holes
+    cur = solid(cur)
+    ys, xs = np.nonzero(shape)
+    top = (float(xs.mean()), float(ys.min()))
+    if neck is not None and neck.any():
+        cur |= _under_neck(cur, neck)
+    # what grew out of the shape has to hold on to it broadly: a wedge of skin
+    # along the far shoulder is not torso
+    g = max(3, int(max(grain, 0.7 * reach)) | 1)
+    cur = cv2.morphologyEx(cur.astype(np.uint8), cv2.MORPH_OPEN,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (g, g))).astype(bool) | shape
+    limbs = np.zeros_like(shape)
+    for arm in arms:
+        ball = limb_ball(arm, top)
+        # only a ball that sits against the torso is a shoulder
+        if ball.any() and (cv2.dilate(cur.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool) & ball).any():
+            cur |= ball
+            limbs |= arm
+    if limbs.any():
+        # round the corner where the shoulder meets the side, inside the arm
+        kc = max(3, int(0.5 * reach) | 1)
+        closed = cv2.morphologyEx(cur.astype(np.uint8), cv2.MORPH_CLOSE,
+                                  cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kc, kc))).astype(bool)
+        cur |= closed & limbs
+    g = max(3, int(grain) | 1)
+    cur = cv2.morphologyEx(cur.astype(np.uint8), cv2.MORPH_OPEN,
+                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (g, g))).astype(bool) | shape
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cur.astype(np.uint8), connectivity=8)
+    if n > 2:
+        # keep what holds together with the original shape
+        keep = np.unique(lab[shape & cur])
+        cur = np.isin(lab, keep[keep > 0])
+    return solid(cur)
 
 
 def nearest_source(src, target, inset=0):
