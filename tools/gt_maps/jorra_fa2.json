@@ -1,5 +1,5 @@
 {
- "_about": "Maps AutoSplit part tags to part names in the hand-cut Jorra rig (Spine, skins default + Outfit 1, setup pose = the front view FA2), for the body without the face features. Names only, no artwork. The ground truth is made by tools/gt_from_spine.py. Regexes match the part name case-insensitively and must match the whole name. A tag listed here but missing from a run counts as a miss. Not scored: 'Hair tail S' (behind the body in this view), 'Right leg shadow F' (a shadow overlay) and the face features (the next section). 'Right shoulder straps FA1' is the rigger's strap from another view, so its paint is not the picture's: read its shape score, not its colour.",
+ "_about": "Maps AutoSplit part tags to part names in the hand-cut Jorra rig (Spine, skins default + Outfit 1, setup pose = the front view FA2), for the body without the face features. Names only, no artwork. The ground truth is made by tools/gt_from_spine.py. Regexes match the part name case-insensitively and must match the whole name. A tag listed here but missing from a run counts as a miss. Not scored: 'Hair tail S' (behind the body in this view), 'Right leg shadow F' (a shadow overlay) and the face features (the next section). 'Right shoulder straps FA1' is the rigger's strap from another view, so its paint is not the picture's: read its shape score, not its colour. The rig bakes the elbow wrap into the upper arm, the bracer into the lower arm and the glove into the fist; a run that keeps the body bare has them as parts of their own ('left elbow wrap', the glove as 'right hand extra 1'), which the aliases put back together for the comparison. The bare forearm such a run builds under the bracer ('left lower arm') has no counterpart in the rig and is not scored: the rig's lower arm is the bracer, 'left arm guard' here.",
  "parts": {
   "head": [
    "head fa2 blank"
@@ -94,8 +94,6 @@
   "loincloth": "skirt",
   "left bracer": "left arm guard",
   "right bracer": "right arm guard",
-  "left lower arm": "left arm guard",
-  "right lower arm": "right arm guard",
   "left_hand": "left hand",
   "right_hand": "right hand",
   "left_foot": "left foot",
@@ -105,6 +103,10 @@
   "hand_left": "left hand",
   "hand_right": "right hand",
   "foot_left": "left foot",
-  "foot_right": "right foot"
+  "foot_right": "right foot",
+  "left elbow wrap": "left upper arm",
+  "right elbow wrap": "right upper arm",
+  "right hand extra 1": "right hand",
+  "left hand extra 1": "left hand"
  }
 }

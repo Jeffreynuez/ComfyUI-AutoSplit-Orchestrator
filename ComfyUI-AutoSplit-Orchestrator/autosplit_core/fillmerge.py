@@ -64,15 +64,35 @@ part's own darkest visible pixels.
 
 A peel step may also carry "new_parts": {"torso": {...}}: a target the split
 does not have. It is added to the draw order as an empty part (directly behind
-the rear-most garment or hair its peeled shape lies under) and then filled like
-any other: it claims the visible pixels no part owns inside its shape (a neck,
-the chest in a V neck) and continues under the parts in front of it. A split of
-a clothed character has no torso; the base-body peel builds it.
+the rear-most garment or hair its peeled shape lies under; with "under": "most",
+behind the one that covers most of it, as a forearm sits under its bracer) and
+then filled like any other: it claims the visible pixels no part owns inside
+its shape (a neck, the chest in a V neck) and continues under the parts in
+front of it. A split of a clothed character has no torso, and no forearm under
+a bracer; the base-body peel builds them.
+
+The base-body step also carries
+  "skin_by_edit": true   bare skin the picture shows goes to the body part the
+                         edit's split says it is (the edit shows the body
+                         without its clothes, so its split cuts the shoulder
+                         line and the joints cleanly; a split of the clothed
+                         picture gives an arm a strip of the chest);
+  "joints": [[a, b]..]   pieces of one limb that meet at a joint, from the
+                         body outwards: each runs on past the joint with a
+                         round end (rigfill.joint_ends), painted from the edit;
+  "roots": [[limb, trunk, length]..]  where a limb joins the trunk (hip,
+                         shoulder): a limb drawn behind the trunk runs on under
+                         it (rigfill.root_run, by `length` of its thickness; an
+                         arm hanging along the body: root_end + full_width), in
+                         the colours of its own nearest pixels (the edit shows
+                         the briefs there, not skin). An underlap rule for
+                         that limb then leaves the trunk out.
 
 Rigging-convention steps (autosplit_core/rigfill.py), applied after the fills:
   {"underlap": {"tag": "left leg", "into": ["torso"], "length": 0.6}}
       the part continues under the parts it joins, toward them, by a share of
-      its thickness, coloured from its nearest own pixels;
+      its thickness, coloured from its nearest own pixels ("round": true
+      rounds the far end, as for a neck behind the head);
   {"back_panel": {"of": "jacket", "tag": "jacket back"}}
       a new part behind the body (in front of the back hair): inside the
       garment's convex outline (from its peeled shape when it has one), in
@@ -111,6 +131,9 @@ CLAIM_DE = 20.0
 CLAIM_SHARE = 0.25     # a region is the part's when this share of it fits
 ISLAND_GAP = 12        # hidden islands this close are one, for a part joined from several shapes (px on a 3200 px picture)
 CLAIM_GRAIN = 13       # ... over areas at least this wide (px on a 3200 px picture; 0 = pixel by pixel)
+ROOT_MIN_HIDDEN = 0.4    # a limb's end under the trunk is painted when this share of it is out of sight
+ROOT_END = (0.45, 0.62)  # the round end of a limb under the trunk: (how far in from the limb's end its centre
+                         # sits, its radius), in limb thicknesses
 WIDE_TO_FRONT = False  # True: strips wider than a drawn line that look like neither neighbour go to the part in front
 
 
@@ -730,11 +753,179 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             ", %d px of chest and shoulder skin taken back from the arms" % took if took else ""))
         return out
 
+    body_core, body_whole = {}, {}     # the base-body edit's shape of each body part: as split, and with its joint ends
+
+    def stray_rims():
+        """What a body part holds away from where the base-body edit has that
+        part at all (the dark rim of the shoulder, running on toward the
+        neck; an outline the gap rules gave to the part in front) goes to
+        the body part whose shape in the edit is nearest: a thin line from a
+        little way off, anything from further. Returns notes."""
+        notes = []
+        kg = px(13, 3) | 1
+        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg, kg))
+        kf = 2 * px(25, 5) + 1
+        far_ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kf, kf))
+        for t, whole in body_whole.items():
+            if t not in names_idx:
+                continue
+            mine = owner == names_idx[t]
+            if not mine.any():
+                continue
+            far = mine & ~cv2.dilate(whole.astype(np.uint8), far_ker).astype(bool)
+            thin = mine & ~cv2.morphologyEx(mine.astype(np.uint8), cv2.MORPH_OPEN, ker).astype(bool)
+            if (peel.limb_slot(t) or ("", 0))[1] == 2:
+                # a hand's fingers may lie a little differently in the edit
+                stray = far & thin
+            else:
+                stray = far | (thin & ~cv2.dilate(whole.astype(np.uint8), ker).astype(bool))
+            if stray.sum() < 30:
+                continue
+            x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(stray), 0.0, (H, W), min_px=2 * kf)
+            c_ = (slice(y0, y1), slice(x0, x1))
+            best = np.full(stray[c_].shape, float(kf), np.float32)
+            to = np.full(stray[c_].shape, -1, np.int32)
+            for u, shape_u in body_core.items():
+                if u == t or u not in names_idx or not shape_u[c_].any():
+                    continue
+                d = cv2.distanceTransform((~shape_u[c_]).astype(np.uint8), cv2.DIST_L2, 3)
+                near_ = d < best
+                best[near_], to[near_] = d[near_], names_idx[u]
+            got = stray[c_] & (to >= 0)
+            if got.any():
+                owner[c_][got] = to[got]
+                notes.append("%d px of stray rim off '%s'" % (int(got.sum()), t))
+        return notes
+
+    def body_shapes(step, A_of, img):
+        """The base-body edit's shapes as a rigger would cut them (in place):
+        visible bare skin to the body part the edit says it is, and round
+        ends at the joints of a limb. `img`: the edit."""
+        cut = {t: m.copy() for t, m in A_of.items()}          # as the edit's split cut them
+        pairs = [(a, b) for a, b in step.get("joints", []) if a in cut and b in cut]
+        # the piece further out is its own: a leg's shape may run on over the foot
+        for a, b in pairs:
+            cut[a] &= ~cut[b]
+        core = dict(cut)
+        for t in core:
+            # a limb or a neck has a smooth outline: a spur of the split (a
+            # step where the neck meets the shoulder line) comes off. Hands
+            # and feet keep their fingers and toes; a torso gets its outline
+            # from rigfill.trunk.
+            if peel._has(t, peel.TORSO_WORDS) or (peel.limb_slot(t) or ("", 0))[1] == 2:
+                continue
+            if peel.limb_slot(t) is None and "neck" not in peel._words(t):
+                continue
+            smooth = rigfill.open_disc(core[t], 0.12 * rigfill.thickness(core[t]))
+            if smooth.sum() >= 0.85 * core[t].sum():
+                core[t] = smooth
+        ends, joint_at, joint_w = {}, {}, {}
+        for a, b in pairs:
+            # (the joint is read off the shapes as they were cut: smoothing
+            # rounds the very corners the two pieces meet at)
+            a2, b2, j = rigfill.joint_ends(cut[a], cut[b], reach=px(6, 2))
+            if j is None:
+                continue
+            joint_at[a], joint_w[a] = j[0], 2 * j[1]
+            ends[a] = ends.get(a, False) | (a2 & ~core[a])
+            ends[b] = ends.get(b, False) | (b2 & ~core[b])
+            log("joint '%s' / '%s': at x %d, y %d, the limb %d px wide there" % (
+                a, b, j[0][0], j[0][1], round(2 * j[1])))
+        if step.get("skin_by_edit") and len(tones):
+            least = px(40, 10) ** 2 // 4
+            kg = px(13, 3) | 1
+            ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kg, kg))
+            kf = 2 * px(25, 5) + 1
+            far_ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kf, kf))
+            moved = []
+            for t in core:
+                mine = owner == names_idx[t]
+                if not mine.any():
+                    continue
+                # how far the edit's shape may be off the picture's along an edge
+                by_t = cv2.dilate(core[t].astype(np.uint8), ker).astype(bool)
+                for u in core:
+                    if u == t:
+                        continue
+                    # ... where the edit has that part and not this one; where
+                    # it has both (the torso's shape runs on under the near
+                    # arm's shoulder), the one drawn in front shows. Behind
+                    # this part, the other one gets nothing of this one's own
+                    # shape, round ends included: this part could not paint
+                    # itself back under a part behind it
+                    give = mine & core[u]
+                    if names_idx[u] < names_idx[t]:
+                        give &= ~(core[t] | ends.get(t, False))
+                    if give.sum() < least:
+                        continue
+                    ok = np.zeros((H, W), bool)
+                    ok[give] = peel.skin_like(src_rgb[give], tones)
+                    give &= ok
+                    # over an area, or well away from this part's own shape (a
+                    # sliver along the shoulder line): not the line where the
+                    # two shapes meet
+                    give = cv2.morphologyEx(give.astype(np.uint8), cv2.MORPH_OPEN, ker).astype(bool) | (give & ~by_t)
+                    if give.sum() >= least:
+                        owner[give] = names_idx[u]
+                        moved.append("%d px '%s' -> '%s'" % (int(give.sum()), t, u))
+            for t in core:
+                body_core[t] = core[t]
+                body_whole[t] = core[t] | ends.get(t, False)
+            moved += stray_rims()
+            if moved:
+                log("bare skin by the edit's shapes: " + ", ".join(moved))
+        for t in core:
+            A_of[t] = core[t] | ends.get(t, False)
+        for root in step.get("roots", []):
+            a, b = root[0], root[1]
+            length = float(root[2]) if len(root) > 2 else 0.5
+            if a not in core or b not in core:
+                continue
+            # the end of the limb away from its next joint (the knee, the
+            # elbow); with no such joint, the end nearest the trunk
+            mid = rigfill.centroid(core[a])
+            toward = 2 * mid - np.array(joint_at[a]) if a in joint_at else rigfill.centroid(core[b])
+            # how thick the limb is: its twin on the other side of the body
+            # may show more of it (the near arm, in front of the torso)
+            sl, side = peel.limb_slot(a), peel._side(a)
+            twins = [r[0] for r in step.get("roots", []) if r[0] != a and r[0] in core
+                     and peel.limb_slot(r[0]) == sl and side and peel._side(r[0]) not in (None, side)]
+            own_th = rigfill.thickness(core[a])
+            thick = max([own_th] + [rigfill.thickness(core[t]) for t in twins])
+            line = rigfill.joint(cut[a], cut[b], reach=px(9, 3))
+            if line is None:
+                continue
+            if 2 * line[1] > 2 * own_th:
+                # it lies along the trunk (an arm hanging at the side), part
+                # of it out of sight: the ball of its shoulder, and as thick
+                # behind the trunk as it is, down to its width at the next joint
+                cap, j = rigfill.root_end(core[a], core[b], toward, centre=ROOT_END[0], radius=ROOT_END[1],
+                                          reach=px(9, 3), thick=thick)
+                if j is None:
+                    continue
+                jw = joint_w.get(a)
+                wide = rigfill.full_width(core[a], core[b], rigfill.picture_silhouette(img), thick,
+                                          reach=px(9, 3),
+                                          taper=(j[0], joint_at[a], min(thick, jw)) if jw else None)
+                cap |= wide
+                note = "a ball of %d px at x %d, y %d, and its full width of %d px along the trunk" % (
+                    round(j[1]), j[0][0], j[0][1], round(thick))
+            else:
+                # it meets the trunk at its end (a leg at the hip): straight on under it
+                cap = rigfill.root_run(core[a], core[b], toward, length, reach=px(9, 3), thick=thick)
+                note = "it runs on %d px under it" % round(length * thick)
+            # (looked at, even when there is nothing to add: the plain underlap
+            # rule then stays off the trunk for this limb)
+            caps[a] = (cap, b)
+            if cap.any():
+                log("root '%s' on '%s': %s (%d px)" % (a, b, note, int(cap.sum())))
+
     # ---- parts the split does not have --------------------------------------
     # a peel shows a part no label found (the torso of a clothed character):
     # it joins the draw order empty, directly behind the rear-most garment or
     # hair its peeled shape lies under, and is then filled like any other
     built_tags = []
+    caps = {}        # limb -> (what it has under the trunk it joins, the trunk)
     for step in plan:
         if "image" not in step or not step.get("new_parts") or no_own:
             continue
@@ -757,8 +948,19 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     and int((A & (owner == names_idx[q.tag])).sum()) >= least]
             back = [q for q in order if not q.facial and q.draw_index is not None
                     and ordering.prior_rank(q.tag) > rank]
+            spec = step["new_parts"][tag]
             if over:
-                at = min(over, key=lambda q: q.draw_index)
+                if spec.get("under") == "most":
+                    # a piece of a limb sits under what it wears...
+                    at = max(over, key=lambda q: int((A & (owner == names_idx[q.tag])).sum()))
+                    # ...and directly behind the piece it hangs from, when that
+                    # one is under the same gear (the forearm behind the upper
+                    # arm: an elbow wrap is then in front of both)
+                    up = part_of.get(spec.get("behind"))
+                    if up is not None and up.draw_index is not None and up.draw_index < at.draw_index:
+                        at = up
+                else:
+                    at = min(over, key=lambda q: q.draw_index)
                 di, where = at.draw_index, "behind '%s'" % at.tag
             elif back:
                 at = max(back, key=lambda q: q.draw_index)
@@ -835,7 +1037,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         if not peeled:
             log("%s: its split found nothing, so this peel adds nothing" % os.path.basename(step["image"]))
             continue
+        edit_bg = rigfill.background_colour(img)
         flat = step.get("colour") == "interior"
+        A_of = {}
         for tag, sources in step["parts"].items():
             if tag not in entries or tag not in names_idx:
                 continue
@@ -843,10 +1047,18 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             for s in sources:
                 if s in peeled:
                     A |= peeled[s]
-            if not A.any():
+            if A.any():
+                A_of[tag] = A
+        if not no_own and (step.get("skin_by_edit") or step.get("joints")):
+            body_shapes(step, A_of, img)
+        for tag in step["parts"]:
+            if tag not in A_of:
                 continue
+            A = A_of[tag]
             if tag in built_tags and peel._has(tag, peel.TORSO_WORDS):
                 A = built_trunk(tag, A, img, peeled, step)
+                if tag in body_whole:
+                    body_whole[tag] = A | body_whole[tag]
             shapes.setdefault(tag, np.zeros((H, W), bool))
             shapes[tag] |= A
             i = names_idx[tag]
@@ -948,7 +1160,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                         owner[claim] = i
                         claimed[tag] = claimed.get(tag, 0) + int(claim.sum())
             jobs.append({"step": step, "tag": tag, "box": box, "Ac": Ac, "paint": paint, "how": how,
-                         "image": os.path.basename(step["image"])})
+                         "image": os.path.basename(step["image"]), "raw": img[c], "bg": edit_bg})
     if strips is not None:
         # the strips still free (outlines, the soft step between two colours)
         # go to the part in front
@@ -972,6 +1184,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         got, left = gapfill.absorb_small(owner, unowned(), body_idx, big)
         for i, n in got.items():
             gap_px[btf[i][0]] = gap_px.get(btf[i][0], 0) + n
+        notes = stray_rims()       # an outline handed to the body part in front, far along another one
+        if notes:
+            log("after the gaps: " + ", ".join(notes))
         if extra_min:
             near = None
             if depth is not None:
@@ -984,11 +1199,21 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 if not piece["touches"]:
                     continue                      # nothing next to it: not part of the character
                 front, behind = extras.depth_votes(piece, owner, near, band=px(8, 3))
-                under = []
+                under, worn_on = [], []
+                main_i = max(piece["touches"], key=piece["touches"].get)
+
+                def bare_body(j):
+                    q = order[j]
+                    return (not q.facial and peel.category(q.tag) == "body" and q.tag not in heads
+                            and q.tag not in extra_tags and peel.is_bare(src_rgb, owner == j, skin_lab))
                 if peel.is_bare(src_rgb, piece["mask"], skin_lab):
                     under = [j for j in piece["touches"] if peel.category(order[j].tag) == "garment"]
-                side, at, how = extras.position(piece, front, behind, under)
-                main = order[max(piece["touches"], key=piece["touches"].get)].tag
+                elif bare_body(main_i):
+                    # not skin, and mostly against bare body: it is worn
+                    least = max(8, 0.1 * sum(piece["touches"].values()))
+                    worn_on = [j for j, n in piece["touches"].items() if n >= least and bare_body(j)]
+                side, at, how = extras.position(piece, front, behind, under, worn_on)
+                main = order[main_i].tag
                 k = 1
                 while "%s extra %d" % (main, k) in names_idx:
                     k += 1
@@ -999,7 +1224,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 order_tags = [q.tag for q in order]
                 info = {"touches": [order[j].tag for j in sorted(piece["touches"], key=piece["touches"].get,
                                                                   reverse=True)],
-                        "in_front_of": [order[j].tag for j in front], "behind": [order[j].tag for j in behind],
+                        "in_front_of": [order[j].tag for j in (list(dict.fromkeys(front + worn_on))
+                                                                if how == "worn" else front)],
+                        "behind": [order[j].tag for j in behind],
                         "placed_by": how}
                 lut = insert_part(tag, piece["mask"], di, {"flags": ["extra"], "in_front_of": info["in_front_of"],
                                                            "extra": info})
@@ -1010,6 +1237,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     tag, piece["area"], x0, x1, y0, y1,
                     ("in front of " + ", ".join(info["in_front_of"])) if front and how == "depth" else
                     ("behind " + ", ".join(info["behind"])) if behind and how == "depth" else
+                    ("worn on the bare body: in front of " + order_tags[at]) if how == "worn" else
                     ("bare skin, behind " + order_tags[at]) if how == "skin" else "in front of " + main))
             n_body = sum(1 for e in meta["parts"] if e.get("draw_index") is not None)
             for e in meta["parts"]:
@@ -1118,6 +1346,23 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         else:
             if not raw_colour:
                 paint = ease_join(src_rgb[c], paint, P[c], hc, px(40, 8), band=px(3))
+                if peel.category(tag) == "body" and len(tones) and hc.any():
+                    # the edit left a gap in a body part (a slit of background
+                    # between thumb and fist): no hole is painted into bare
+                    # skin, the colours beside it close it
+                    ys, xs = np.nonzero(hc)
+                    raw = job["raw"][ys, xs]
+                    gap = (np.linalg.norm(rgb_to_lab(raw) - rgb_to_lab(job["bg"][None])[0], axis=1) < 30) \
+                        & ~peel.skin_like(raw, tones) & ~peel.skin_like(paint[ys, xs], tones)
+                    if gap.any() and gap.mean() < 0.2:
+                        gm = np.zeros_like(hc)
+                        gm[ys[gap], xs[gap]] = True
+                        gm = cv2.dilate(gm.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & hc
+                        good = (hc & ~gm) | P[c]
+                        if good.sum() >= 50:
+                            comp_ = src_rgb[c].copy()
+                            comp_[hc] = paint[hc]
+                            paint[gm] = rigfill.nearest_colours(comp_, good, gm, inset=2)
             rec["rgb"][c][hc] = paint[hc]
         rec["mask"] |= hidden
         if no_own and claim.any():
@@ -1261,12 +1506,42 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         rec.setdefault("colour", []).append("inpaint")
         paint.pop(tag, None)
 
+    def lay_stub(tag, stub, into, source, soften=0):
+        """A rule's continuation of a part, in the colours of its nearest own
+        pixels. `soften` (px): blend them over that distance, for a wide
+        stub (copied straight out from an edge they come in flat facets)."""
+        child, rgb = part_paint(tag)
+        ks = px(21, 5) | 1
+        cols = rigfill.nearest_colours(rgb, child, stub, inset=max(6, ks // 2 + 1), smooth=ks)
+        if soften:
+            x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(stub), 0.0, (H, W), min_px=3 * soften)
+            c_ = (slice(y0, y1), slice(x0, x1))
+            m = stub[c_]
+            acc_ = np.zeros(m.shape + (3,), np.float32)
+            acc_[m] = cols
+            wt = cv2.GaussianBlur(m.astype(np.float32), (0, 0), soften)
+            acc_ = cv2.GaussianBlur(acc_, (0, 0), soften)
+            cols = np.clip(acc_[m] / np.maximum(wt[m], 1e-3)[:, None], 0, 255).astype(np.uint8)
+        rec = added.setdefault(tag, _new_rec(H, W))
+        rec["mask"] |= stub
+        rec["rgb"][stub] = cols
+        rec["behind"] |= set(into)
+        rec["sources"].append("%s:%s" % (source, "+".join(into)))
+        rec.setdefault("colour", []).append("nearest")
+        paint.pop(tag, None)
+
     for step in plan:
         if "underlap" not in step:
             continue
         u = step["underlap"]
         tag = u["tag"]
         into = [t for t in u.get("into", []) if t in entries]
+        if tag in caps:
+            # a limb whose joint with the trunk the base-body edit showed has
+            # its own continuation under the trunk, below. It still runs on
+            # under what else it joins (a sleeveless jacket over the shoulder),
+            # when that is drawn in front of it
+            into = [t for t in into if t != caps[tag][1] and names_idx.get(t, -1) > names_idx.get(tag, 1 << 30)]
         if tag not in entries or not into:
             continue
         child, rgb = part_paint(tag)
@@ -1274,18 +1549,30 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         for t in into:
             parent |= part_paint(t)[0]
         allowed, front = ownership.hidden_candidates(btf, tag, box=(0, 0, W, H), owner=owner)
-        stub = rigfill.underlap(child, parent, allowed, float(u.get("length", 0.5)))
+        stub = rigfill.underlap(child, parent, allowed, float(u.get("length", 0.5)),
+                                round_end=bool(u.get("round")))
         if stub.sum() < 50:
             continue
-        ks = px(21, 5) | 1
-        cols = rigfill.nearest_colours(rgb, child, stub, inset=max(6, ks // 2 + 1), smooth=ks)
-        rec = added.setdefault(tag, _new_rec(H, W))
-        rec["mask"] |= stub
-        rec["rgb"][stub] = cols
-        rec["behind"] |= set(into)
-        rec["sources"].append("underlap:" + "+".join(into))
-        rec.setdefault("colour", []).append("nearest")
-        paint.pop(tag, None)
+        lay_stub(tag, stub, into, "underlap")
+
+    # a limb's round end under the trunk, where the base-body edit showed the joint
+    for tag, (cap, trunk_tag) in caps.items():
+        if tag not in entries:
+            continue
+        allowed, front = ownership.hidden_candidates(btf, tag, box=(0, 0, W, H), owner=owner)
+        child = part_paint(tag)[0]
+        stub = cap & allowed & ~child & ~by_bg
+        # it has to be mostly out of sight: a limb that lies on top of the
+        # trunk (the near arm) turns on a joint the trunk holds, and the
+        # slivers of it under a strap that crosses the shoulder are no end
+        want = cap & ~child & ~by_bg
+        if not want.any():
+            continue
+        if stub.sum() >= max(50, ROOT_MIN_HIDDEN * want.sum()):
+            lay_stub(tag, stub, [trunk_tag], "root", soften=px(16, 3))
+        else:
+            log("root '%s' on '%s': it lies in front there (%d%% of its end out of sight): left as it is" % (
+                tag, trunk_tag, round(100.0 * stub.sum() / max(1, want.sum()))))
 
     new_parts = []
     back_hair = [i for i, (t, _) in enumerate(btf) if "hair" in t.lower() and "back" in t.lower()]
@@ -1400,6 +1687,12 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                 closed = cv2.morphologyEx(mc.astype(np.uint8), cv2.MORPH_CLOSE,
                                           np.ones((kc, kc), np.uint8)).astype(bool)
                 slit = closed & ~mc & (owner[c] > idx) & ~by_bg[c]
+                # a hole right through the part, out of sight under a part in
+                # front (the edit drew the fist under a glove with a gap by the
+                # thumb), is closed the same way
+                hole = rigfill._fill_holes(mc | slit) & ~mc & ~slit & (owner[c] > idx) & ~by_bg[c]
+                if hole.any() and hole.sum() <= 0.05 * mc.sum():
+                    slit |= hole
                 if slit.any():
                     cols = rigfill.nearest_colours(np.ascontiguousarray(canvas[c][..., :3]), mc, slit, inset=1)
                     ys, xs = np.nonzero(slit)

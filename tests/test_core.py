@@ -1119,6 +1119,187 @@ def test_fill_node_keeps_the_best_attempt_for_each_part():
     assert nf.peel_shapes(os.path.join(os.path.dirname(__file__), "no_such_run"), 8, 8) == {}
 
 
+def test_gear_named_after_a_limb_is_clothing_and_limb_pieces_have_slots():
+    # "arm guard" names an arm, and is still something worn
+    for t in ("left arm guard", "shin pad", "right vambrace", "left gauntlet", "leg greaves"):
+        assert peel.category(t) == "garment", t
+    assert peel.category("left forearm") == "body" and peel.limb_word("left forearm") == "arm"
+    assert peel.limb_slot("left upper arm") == ("arm", 0) and peel.limb_slot("right arm") == ("arm", 0)
+    assert peel.limb_slot("left forearm") == ("arm", 1) == peel.limb_slot("left lower arm")
+    assert peel.limb_slot("right hand") == ("arm", 2) and peel.limb_slot("left foot") == ("leg", 2)
+    assert peel.limb_slot("left thigh") == ("leg", 0) and peel.limb_slot("left shin") == ("leg", 1)
+    assert peel.limb_slot("neck") is None and peel.limb_slot("torso") is None
+
+
+def _bracer_arm():
+    """A bare arm with a bracer on the forearm: the split has the upper arm,
+    the bracer and the hand, and no forearm. The split gave the upper arm a
+    patch of the wrist by mistake."""
+    H, W = 400, 300
+    skin, bgc = (228, 170, 140), (90, 90, 90)
+    face = rect(H, W, 20, 90, 110, 190)
+    arm, guard = rect(H, W, 100, 350, 40, 80), rect(H, W, 190, 300, 30, 90)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    src[face] = skin
+    src[arm] = skin
+    src[guard] = (60, 80, 70)
+    patch = rect(H, W, 300, 320, 40, 80)
+    btf = [("right hand", rect(H, W, 320, 350, 40, 80)), ("right upper arm", rect(H, W, 100, 190, 40, 80) | patch),
+           ("face", face), ("right arm guard", guard)]
+    edit = np.full((H, W, 3), bgc, np.uint8)       # the base-body edit: the bracer gone
+    edit[face] = skin
+    edit[arm] = skin
+    shapes = {"right upper arm": rect(H, W, 100, 215, 40, 80), "right lower arm": rect(H, W, 215, 300, 40, 80),
+              "right hand": rect(H, W, 300, 350, 40, 80)}
+    return H, W, src, btf, edit, shapes
+
+
+def test_plan_builds_the_forearm_under_a_bracer_and_joins_the_limb():
+    H, W, src, btf, edit, shapes = _bracer_arm()
+    jobs = peel.plan(btf, src)
+    base = next(j for j in jobs if j.get("kind") == "base body")
+    assert base["removes"] == ["right arm guard"] and "the dark green right arm guard" in base["prompt"]
+    # the hand goes with its bare arm, and the forearm nobody could see is built
+    assert {"right upper arm", "right hand", "right lower arm"} <= set(base["targets"])
+    assert base["new_parts"]["right lower arm"] == {"category": "body", "under": "most", "behind": "right upper arm"}
+    assert base["parts"]["right lower arm"] == ["right lower arm", "right forearm"]
+    assert {"right lower arm", "right forearm"} <= set(base["sam_labels"])
+    assert base["joints"] == [["right upper arm", "right lower arm"], ["right lower arm", "right hand"]]
+    assert base["roots"] == [["right upper arm", "torso", 0.35]]      # the torso the same edit builds
+    assert base["exclude"]["right lower arm"] == ["right hand"] and base["skin_by_edit"] is True
+    step = peel.peel_step(base, "e.png", "run")
+    assert step["joints"] == base["joints"] and step["roots"] == base["roots"] and step["skin_by_edit"] is True
+    # no rule treats the bracer as an arm, and only the piece at the shoulder goes under the torso
+    under = [j["underlap"]["tag"] for j in jobs if "underlap" in j]
+    assert "right arm guard" not in under and "right lower arm" not in under and "right upper arm" in under
+    # switched off, the limb is the two pieces the split has
+    off = next(j for j in peel.plan(btf, src, build_limbs=False) if j.get("kind") == "base body")
+    assert "right lower arm" not in off["parts"] and off["joints"] == [["right upper arm", "right hand"]]
+    # a neck of its own ends round behind the head
+    with_neck = btf[:2] + [("neck", rect(H, W, 90, 100, 130, 170))] + btf[2:]
+    rules = [j["underlap"] for j in peel.plan(with_neck, src) if "underlap" in j]
+    assert {"tag": "neck", "into": ["face"], "length": 0.5, "round": True} in rules
+
+
+def test_joint_ends_round_two_limb_pieces_past_their_joint():
+    a, b = rect(300, 200, 20, 150, 60, 120), rect(300, 200, 152, 280, 62, 118)   # a seam of two rows between them
+    (x, y), half = rigfill.joint(a, b)
+    assert abs(x - 89.5) < 2 and abs(y - 150.5) < 2 and 26 <= half <= 30
+    a2, b2, j = rigfill.joint_ends(a, b, grow=1.0)
+    lo, hi = np.nonzero(b2.any(axis=1))[0].min(), np.nonzero(a2.any(axis=1))[0].max()
+    assert 118 <= lo <= 126 and 175 <= hi <= 183             # each runs on half a limb width past the joint
+    assert a2[170, 90] and not a2[170, 62] and not a2[170, 118]      # a round end, not a square one
+    assert not (a2 & ~(a | b))[:, :60].any() and (a2 & a == a).all()  # inside the limb; nothing is taken away
+    # pieces that do not meet have no joint
+    assert rigfill.joint(a, rect(300, 200, 200, 280, 62, 118)) is None
+    far = rigfill.joint_ends(a, rect(300, 200, 200, 280, 62, 118))
+    assert far[2] is None and (far[0] == a).all()
+    # opening by a big disc (two distance transforms) rounds a square's corners
+    sq = rect(200, 200, 50, 150, 50, 150)
+    op = rigfill.open_disc(sq, 40)
+    assert op[100, 100] and op[52, 100] and not op[52, 52] and not (op & ~sq).any()
+
+
+def test_a_limb_drawn_behind_the_trunk_runs_on_under_it():
+    H, W = 420, 360
+    trunk = rect(H, W, 60, 300, 120, 260)
+    leg = rect(H, W, 300, 410, 130, 190)                       # hangs from the trunk's lower edge
+    cap, j = rigfill.root_end(leg, trunk, toward=(160, 0))
+    (x, y), r = j
+    assert abs(x - 159.5) < 2 and 320 <= y <= 335 and 34 <= r <= 40     # 0.62 leg thicknesses round the hip
+    assert cap[290, 160] and not cap[250, 160] and not (cap & leg).any() and not (cap & ~trunk).any()
+    assert not cap[299, 125]                                   # round: the corner beside the hip stays free
+    # a leg runs straight on under the trunk from where the two meet, to a round end
+    run = rigfill.root_run(leg, trunk, toward=(160, 0), length_frac=0.5)
+    rows = np.nonzero(run.any(axis=1))[0]
+    assert rows.max() == 299 and 272 <= rows.min() <= 280            # about half its 60 px thickness
+    assert run[290, 160] and not run[279, 132] and not (run & leg).any() and not (run & ~trunk).any()
+    cols = np.nonzero(run[295])[0]
+    assert cols.min() <= 132 and cols.max() >= 187                   # as wide as the leg where they meet
+    assert not rigfill.root_run(leg, rect(H, W, 60, 200, 120, 260), toward=(160, 0), length_frac=0.5).any()
+    # the far arm hangs along the trunk with half its width behind it
+    arm = rect(H, W, 70, 250, 100, 120)
+    figure = trunk | arm | leg
+    wide = rigfill.full_width(arm, trunk, figure, 50)
+    assert wide[150, 140] and not wide[150, 155] and not (wide & arm).any() and not (wide & ~trunk).any()
+    cols = np.nonzero(wide[150])[0]
+    assert cols.min() == 120 and 146 <= cols.max() <= 152      # 50 px from its free edge
+    # ... thinning toward the elbow, when the next joint says how wide it is there
+    thin = rigfill.full_width(arm, trunk, figure, 50, taper=((110, 80), (110, 250), 30))
+    assert np.nonzero(thin[230])[0].max() < np.nonzero(thin[90])[0].max() - 8
+    # a limb with no free edge (wholly inside the figure) says nothing
+    assert not rigfill.full_width(rect(H, W, 100, 200, 150, 170), trunk, figure, 50).any()
+
+
+def test_skin_in_shadow_keeps_its_colour_and_a_dull_glove_does_not():
+    import cv2
+    lab = np.array([[[150, 150, 150]], [[110, 148, 146]], [[104, 132, 130]], [[190, 129, 130]]], np.uint8)
+    rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB).reshape(-1, 3)
+    tones = np.array([[150, 150, 150], [112, 146, 144], [100, 142, 140]], np.float32)   # lit skin and its shadows
+    lit, shaded, glove, cloth = peel.skin_like(rgb, tones)
+    assert lit and shaded
+    assert not glove          # as dark as the shadow and within reach of it, but grey
+    assert not cloth
+    assert peel.skin_like(rgb, tones, min_chroma=0.0)[2]       # (without the colour test it would pass)
+
+
+def test_a_worn_piece_goes_in_front_of_every_bare_body_part_it_lies_on():
+    from autosplit_core import extras
+    piece = {"touches": {3: 50, 5: 40, 7: 4}}
+    # depth is silent: a strap that crosses the chest (3) and an arm (5) is in front of both
+    assert extras.position(piece, [], [], worn_on=[3, 5]) == ("after", 5, "worn")
+    # ... unless depth puts it behind the arm
+    assert extras.position(piece, [], [5], worn_on=[3, 5]) == ("after", 3, "worn")
+    assert extras.position(piece, [5], [], worn_on=[3]) == ("after", 5, "depth")
+    assert extras.position(piece, [], []) == ("after", 3, "border")
+
+
+def test_fill_merge_builds_the_bare_arm_under_a_bracer():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, btf, edit, shapes = _bracer_arm()
+    edit[282:292, 55:60] = edit[0, 0]          # the edit left a slit of background in the wrist
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [(t, m, src) for t, m in btf])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [(t, m, edit) for t, m in shapes.items()])
+    Image.fromarray(edit).save(os.path.join(root, "peel.png"))
+    jobs = peel.plan(btf, src)
+    base = next(j for j in jobs if j.get("kind") == "base body")
+    plan = [peel.peel_step(base, os.path.join(root, "peel.png"), run)] + [j for j in jobs if peel.is_rule(j)]
+    lines = []
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, plan, out, log=lines.append)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    e = {p["tag"]: p for p in meta["parts"]}
+    assert meta["fill"]["built_parts"] == ["right lower arm"] and "built" in e["right lower arm"]["flags"]
+    # directly behind the upper arm it hangs from, under what the arm wears
+    assert e["right lower arm"]["draw_index"] == e["right upper arm"]["draw_index"] - 1 < e["right arm guard"]["draw_index"]
+    parts = {p.tag: _on_canvas(p, H, W) for p in load_pass(out)}
+    skin = (228, 170, 140)
+    low, up, hand = parts["right lower arm"], parts["right upper arm"], parts["right hand"]
+    # the forearm, whole under the bracer, in skin
+    assert (low[225:290, 45:75, 3] == 255).all() and np.abs(low[250, 60, :3].astype(int) - skin).max() <= 12
+    # each piece runs on past its joint with a round end, out of sight under the bracer
+    assert up[230, 60, 3] == 255 and up[245, 60, 3] == 0 and up[233, 42, 3] == 0     # the elbow, round
+    assert low[200, 60, 3] == 255 and low[185, 60, 3] == 0
+    assert hand[285, 60, 3] == 255 and hand[270, 60, 3] == 0                      # the wrist
+    # ... and not into the hand it ends in (the hand shows there)
+    assert low[310, 60, 3] == 0
+    # no hole of background is painted into bare skin
+    for part in (low, hand):
+        assert part[286, 57, 3] == 255 and np.abs(part[286, 57, :3].astype(int) - skin).max() <= 14
+    # the wrist skin the split gave to the upper arm is the hand's: the edit's split says so
+    assert hand[310, 60, 3] == 255 and up[310, 60, 3] == 0
+    assert any("'right upper arm' -> 'right hand'" in ln for ln in lines)
+    assert any(ln.startswith("joint 'right upper arm' / 'right lower arm'") for ln in lines)
+    res = checks.rest_pose(back_to_front(load_pass(out)), src)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

@@ -13,8 +13,8 @@ shapes plus the rigging-convention rules (underlaps, back panels, deep-shadow
 backs, skin under the face; autosplit_core/rigfill.py) into a new pass:
 
     <body pass>_filled/   parts_metadata.json + one PNG per part (and new
-                          parts: "jacket back", a torso when the split had
-                          none, pieces no label asked for)
+                          parts: "jacket back", a torso or a bare forearm
+                          when the split had none, pieces no label asked for)
     <body pass>_fill/     the edited pictures and their splits (for checking)
 
 Wire `report` from the body orchestrator into `body_report` (and the facial
@@ -260,9 +260,10 @@ class AutoSplitFillKlein:
                                                "still on, pose moved, part not found) is made again with "
                                                "the next seed. The best attempt per part is used."}),
                 "build_torso": ("BOOLEAN", {"default": True,
-                                            "tooltip": "When the split has no torso, build one from the "
-                                                       "base-body edit: the visible neck and chest, "
-                                                       "continued under the clothes."}),
+                                            "tooltip": "Build the body parts the split has none of from "
+                                                       "the base-body edit: a torso (the visible neck and "
+                                                       "chest, continued under the clothes) and the bare "
+                                                       "forearm under a bracer."}),
             },
             "optional": {
                 "face_report": ("STRING", {"forceInput": True,

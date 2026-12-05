@@ -16,6 +16,16 @@ pixels, with nothing written for a particular character:
               label finds one under a tunic). The base-body edit shows it, so
               the same job builds it as a new part: the visible neck and
               chest, continued under the clothes
+  bare limbs  the base-body edit shows the whole body without its clothes,
+              and a split of it cuts a bare limb cleanly at its joints. So
+              the hands and feet of a bare limb are filled from it too (the
+              wrist under a bracer, the hand under a glove), a forearm no
+              label could find under its bracer is built from it as a new
+              part, and the pieces of one limb each get a round end past the
+              joint they share (`joints`, see rigfill.joint_ends). Where a
+              limb joins the trunk (`roots`: hip, shoulder) it runs on under
+              the trunk with the same round end, when the trunk is drawn in
+              front of it
   garment     a garment covered by other parts: remove what covers it
   head        a face/head covered by hair: remove the hair
   hair rule   back hair is filled by rule, not by an edit (generated back
@@ -72,8 +82,11 @@ GARMENT_WORDS = ("brace", "warmer", "sleeve", "glove", "boot", "shoe", "sock", "
                  "strap", "bag", "collar", "cuff", "apron", "bra", "underwear", "necklace",
                  "earring", "bracelet", "glasses", "mask", "helmet", "tie", "ribbon", "bow",
                  "pouch", "holster", "sheath", "legging", "stocking", "tight", "robe", "tunic",
-                 "sweater", "hoodie", "blouse", "corset", "kilt", "wrap", "band")
-BODY_WORDS = ("torso", "chest", "body", "waist", "hip", "neck", "shoulder", "arm", "hand",
+                 "sweater", "hoodie", "blouse", "corset", "kilt", "wrap", "band",
+                 # gear named after the limb it is worn on ("arm guard", "shin
+                 # pad") is still gear
+                 "guard", "greave", "vambrace", "gauntlet", "pauldron", "pad")
+BODY_WORDS = ("torso", "chest", "body", "waist", "hip", "neck", "shoulder", "arm", "forearm", "hand",
               "finger", "leg", "thigh", "shin", "calf", "knee", "foot", "feet", "toe", "face",
               "head", "ear")
 HEAD_WORDS = ("face", "head")
@@ -81,6 +94,7 @@ LIMB_WORDS = ("arm", "hand", "finger", "leg", "foot", "feet")
 BIG_LIMB_WORDS = ("arm", "leg")          # removing these is the hard kind of edit
 LIMB_PLURAL = {"arm": "arms", "hand": "hands", "finger": "hands", "leg": "legs", "foot": "feet",
                "feet": "feet"}
+LIMB_ALSO = {"forearm": "arm", "thigh": "leg", "shin": "leg", "calf": "leg"}   # pieces of a limb by their own name
 UPPER_WORDS = ("jacket", "coat", "shirt", "top", "vest", "hoodie", "sweater", "blouse", "cardigan",
                "tunic", "robe", "bra", "corset", "cape", "cloak")
 LOWER_WORDS = ("skirt", "pant", "trouser", "short", "kilt", "legging")
@@ -88,6 +102,14 @@ WRAP_WORDS = ("jacket", "coat", "cardigan", "vest", "hoodie", "cape", "cloak", "
               "skirt", "kilt")
 TORSO_WORDS = ("torso", "chest", "body", "hip", "pelvis", "waist")
 NEW_TORSO = "torso"       # the part built from the base-body edit when the split has none
+# the pieces of a limb, from the body outwards, by the words a label may use.
+# A bare limb whose middle piece no label found (a forearm under a bracer) gets
+# it from the base-body edit, under the first name, split with all of them.
+LIMB_CHAINS = {
+    "arm": ((("upper arm",), None), (("lower arm", "forearm"), "lower arm"), (("hand",), None)),
+    "leg": ((("upper leg", "thigh"), None), (("lower leg", "shin", "calf"), "lower leg"),
+            (("foot", "feet"), None)),
+}
 # plain names an edit's garment may come back under, by kind: the peel is
 # split with these too, and the part is picked among the shapes by position
 ALSO_CALLED = (
@@ -103,6 +125,11 @@ ALSO_CALLED = (
 # how far a part continues under the part it joins, as a share of its own
 # thickness (read off the Salena FA rig; see autosplit_core/rigfill.py)
 UNDERLAP = {"leg": 0.6, "arm": 0.35, "neck": 0.5}
+# how far a limb runs on under the trunk from the nearest point of the line
+# where the base-body edit shows them meet (rigfill.root_run), as a share of
+# its thickness. Read off both rigs: from the crotch, Salena's thighs go up
+# 0.75 to 0.9 of their thickness and Jorra's 0.6 to 0.8.
+ROOT_RUN = {"leg": 0.65, "arm": 0.35}
 
 _ALL_COLOUR_WORDS = {
     "black", "grey", "gray", "white", "brown", "tan", "beige", "cream", "red", "pink", "orange",
@@ -262,7 +289,25 @@ def limb_word(tag):
         for k in LIMB_WORDS:
             if w.startswith(k):
                 return k
+        for k, limb in LIMB_ALSO.items():
+            if w.startswith(k):
+                return limb
     return None
+
+
+def limb_slot(tag):
+    """Which piece of which limb a body label names: ('arm', 0) the upper arm
+    or the whole arm, ('arm', 1) the forearm, ('arm', 2) the hand; likewise
+    ('leg', 0..2) down to the foot. None when it names no limb."""
+    lw = limb_word(tag)
+    if lw is None:
+        return None
+    if lw in ("hand", "finger"):
+        return "arm", 2
+    if lw in ("foot", "feet"):
+        return "leg", 2
+    text = " ".join(_words(tag))
+    return lw, (1 if any(w in text for w in LIMB_CHAINS[lw][1][0]) else 0)
 
 
 def limbs_phrase(tags):
@@ -346,15 +391,19 @@ def skin_tones(rgb, masks, min_share=0.01, min_l=60.0):
     return np.array(out, np.float32).reshape(-1, 3)
 
 
-def skin_like(rgb_pixels, tones, max_de=18.0):
-    """Per pixel of an (N, 3) array: within `max_de` (Lab) of one of the skin tones."""
+def skin_like(rgb_pixels, tones, max_de=18.0, min_chroma=0.5):
+    """Per pixel of an (N, 3) array: within `max_de` (Lab) of one of the skin
+    tones, and at least `min_chroma` as strongly coloured as the tones are
+    (their median). Skin in deep shadow keeps its colour; a grey-brown glove
+    or a dark braid lying on it is as dark as that shadow, but dull."""
     if len(tones) == 0 or len(rgb_pixels) == 0:
         return np.zeros(len(rgb_pixels), bool)
     lab = cv2.cvtColor(rgb_pixels.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
     best = np.full(len(lab), np.inf, np.float32)
     for t in tones:                       # a few dozen tones: a loop keeps the memory flat
         np.minimum(best, np.linalg.norm(lab - t, axis=1), out=best)
-    return best < max_de
+    floor = min_chroma * float(np.median(np.hypot(tones[:, 1] - 128.0, tones[:, 2] - 128.0)))
+    return (best < max_de) & (np.hypot(lab[:, 1] - 128.0, lab[:, 2] - 128.0) >= floor)
 
 
 def coverers(btf, owner, vis, i, expand=0.25, touch_frac=0.02, min_px=300):
@@ -423,7 +472,7 @@ def _unsided(tag):
 
 
 def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_peels=True,
-         build_torso=True, lines=None):
+         build_torso=True, lines=None, build_limbs=None):
     """Peel jobs for a split.
 
     btf     [(tag, mask)] back to front, full-picture masks
@@ -431,12 +480,15 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     facial  tags of the facial pass (never peel targets)
     build_torso  when the split has no torso, build one from the base-body
             edit (a new part, see NEW_TORSO)
+    build_limbs  when a bare limb has no middle piece in the split (a forearm
+            under a bracer), build it from the base-body edit (default: as
+            build_torso)
     lines   {tag: group line} for parts the split joined from several labels
             ("waist wrap = red sash + belt"): an edit is split with the same
             line, so the part comes back under its own name whatever prompts
             it is made of
     Returns a list of jobs: {name, kind, prompt, sam_labels, parts, targets,
-    removes, anchors?, colour?, new_parts?, hard?} plus rule entries
+    removes, anchors?, colour?, new_parts?, joints?, hard?} plus rule entries
     ({"hull": ...}) in tools/peel_merge.py plan format (paths are added by
     the caller). `sam_labels` is what the edit is split with; `parts` says
     which of those labels are each target's own (the others only count when
@@ -445,6 +497,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     vis = {n: owner == i for i, n in enumerate(names)}
     cats = {n: ("facial" if n in facial else category(n)) for n in names}
     lines = lines or {}
+    build_limbs = build_torso if build_limbs is None else build_limbs
 
     def ask(labels):
         """What an edit is split with: a grouped part by its group line."""
@@ -493,6 +546,21 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     bare = [n for n in bare if any(cats[c] == "garment" for c in cov[n])]
     new_parts = {}
     if bare and clothes:
+        # the hand or the foot of a bare limb goes with it: its wrist or ankle
+        # lies under what the limb wears, even where nothing touches the skin
+        # it shows (a glove no label named, between the hand and the bracer)
+        # (a hand hanging in the body's shadow is far from the face's colour:
+        # it is bare when it has the tones the bare parts have, lit or shaded)
+        tones = skin_tones(rgb, [vis[n] for n in bare])
+
+        def shows_skin(n):
+            return is_bare(rgb, vis[n], skin_lab) or (
+                vis[n].sum() >= 200 and len(tones) and skin_like(rgb[vis[n]], tones).mean() >= 0.6)
+        for n in names:
+            sl = limb_slot(n) if cats[n] == "body" and n not in bare else None
+            if sl and sl[1] == 2 and shows_skin(n) and any(
+                    (limb_slot(m) or ("", 0))[0] == sl[0] and _side(m) == _side(n) for m in bare):
+                bare.append(n)
         parts = {n: [n] for n in bare}
         sam = list(bare)
         torso = [n for n in bare if any(w in _words(n) for w in ("torso", "chest", "body"))]
@@ -508,9 +576,36 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             parts[NEW_TORSO] = labels
             sam += labels
             new_parts[NEW_TORSO] = {"category": "body"}
+        # the pieces of each limb, from the body outwards. A bare upper arm
+        # with a hand and nothing between them: the forearm is under a bracer
+        # no label could see through, and the edit shows it
+        joints, roots = [], []
+        trunk = torso[0] if torso else (NEW_TORSO if NEW_TORSO in new_parts else None)
+        for fam, chain in LIMB_CHAINS.items():
+            for side in ("left", "right", None):
+                slots = [None, None, None]
+                for n in names:
+                    sl = limb_slot(n) if cats[n] == "body" else None
+                    if sl and sl[0] == fam and _side(n) == side and slots[sl[1]] is None:
+                        slots[sl[1]] = n
+                up = slots[0]
+                if (build_limbs and side and up in bare and slots[1] is None
+                        and any(w in " ".join(_words(up)) for w in chain[0][0])):
+                    words, name = chain[1]
+                    tag = "%s %s" % (side, name)
+                    parts[tag] = ["%s %s" % (side, w) for w in words]
+                    sam += parts[tag]
+                    # in the draw order it goes directly behind the piece it
+                    # hangs from, under everything the limb wears
+                    new_parts[tag] = {"category": "body", "under": "most", "behind": up}
+                    slots[1] = tag
+                pieces = [t for t in slots if t in parts]
+                joints += [[a_, b_] for a_, b_ in zip(pieces, pieces[1:])]
+                if trunk and slots[0] in parts:
+                    roots.append([slots[0], trunk, ROOT_RUN[fam]])   # the piece that joins the trunk
         # a limb is not filled into its own hand / foot (same side)
         exclude = {}
-        for n in bare:
+        for n in bare + [t for t in new_parts if t != NEW_TORSO]:
             lw = limb_word(n)
             if lw in ("leg", "arm"):
                 end = "foot" if lw == "leg" else "hand"
@@ -534,6 +629,9 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",
             "targets": bare + list(new_parts), "removes": clothes, "new_parts": new_parts,
+            # the edit shows the body without its clothes: its split says which
+            # body part a patch of bare skin is, and where a limb's joints are
+            "skin_by_edit": True, "joints": joints, "roots": roots,
         })
 
     # 2. garments covered by other parts
@@ -638,14 +736,20 @@ def rig_rules(names, cats, heads=()):
     for n in names:
         if cats.get(n) != "body":
             continue
-        lw = limb_word(n)
-        if lw == "leg" and torso:
+        sl = limb_slot(n)
+        if sl is None or sl[1] != 0:
+            continue                        # only the piece that joins the trunk
+        if sl[0] == "leg" and torso:
             out.append({"underlap": {"tag": n, "into": torso, "length": UNDERLAP["leg"]}})
-        elif lw == "arm" and (torso or upper):
+        elif sl[0] == "arm" and (torso or upper):
             out.append({"underlap": {"tag": n, "into": torso + upper, "length": UNDERLAP["arm"]}})
     for t in torso:
         if heads:
             out.append({"underlap": {"tag": t, "into": list(heads), "length": UNDERLAP["neck"]}})
+    # a neck that is a part of its own ends round behind the head (Jorra rig)
+    for n in names:
+        if heads and cats.get(n) == "body" and "neck" in _words(n) and n not in torso:
+            out.append({"underlap": {"tag": n, "into": list(heads), "length": UNDERLAP["neck"], "round": True}})
     for n in names:
         if cats.get(n) == "garment" and _has(n, WRAP_WORDS) and "back" not in _words(n):
             out.append({"back_panel": {"of": n, "tag": readable(n) + " back"}})
@@ -653,7 +757,7 @@ def rig_rules(names, cats, heads=()):
 
 
 RULE_KEYS = ("hull", "underlap", "back_panel", "skin_under")
-STEP_KEYS = ("anchors", "colour", "exclude", "claim_unowned", "new_parts")
+STEP_KEYS = ("anchors", "colour", "exclude", "claim_unowned", "new_parts", "skin_by_edit", "joints", "roots")
 
 
 def is_rule(job):

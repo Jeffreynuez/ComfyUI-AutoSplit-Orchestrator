@@ -11,7 +11,10 @@ region into a part of its own:
           it is nearer than, behind the ones it is farther than. Without a
           depth map, or when depth does not say: bare skin showing between
           clothes goes behind them, anything else directly in front of the
-          neighbour it touches most.
+          neighbour it touches most. What is not skin and lies mostly against
+          bare body is worn (a braided strap, a glove): it goes in front of
+          every bare body part it touches, so a strap that crosses the chest
+          and an arm is in front of both.
 
 Small regions are not worth a part; gaps.absorb_small gives them to the part
 round them first.
@@ -99,12 +102,14 @@ def depth_votes(piece, owner, near, band=8, min_share=0.1, decide=0.25):
     return front, behind
 
 
-def position(piece, in_front_of, behind, under=()):
+def position(piece, in_front_of, behind, under=(), worn_on=()):
     """Where the piece goes in the draw order: ("after" | "before", index of
-    a neighbour, how it was decided: "depth" | "skin" | "border").
+    a neighbour, how it was decided: "depth" | "worn" | "skin" | "border").
 
     It must come after every part it is in front of and before every part it
-    is behind. When depth says nothing, or contradicts itself:
+    is behind. `worn_on`: the bare body parts a piece that is not skin lies
+    on; it is in front of each of them unless depth says otherwise. When
+    depth says nothing, or contradicts itself:
       - bare skin showing between clothes goes behind them (`under`: the
         clothing neighbours of a piece that looks like skin);
       - anything else goes directly in front of the neighbour it touches
@@ -112,10 +117,12 @@ def position(piece, in_front_of, behind, under=()):
     if not piece["touches"]:
         return None
     main = max(piece["touches"], key=piece["touches"].get)
-    lo = max(in_front_of) if in_front_of else None
+    worn = [j for j in worn_on if j not in behind]
+    lo_d = max(in_front_of) if in_front_of else None
+    lo = max(list(in_front_of) + worn) if (in_front_of or worn) else None
     hi = min(behind) if behind else None
     if lo is not None and (hi is None or lo < hi):
-        return "after", lo, "depth"
+        return "after", lo, ("depth" if lo == lo_d else "worn")
     if hi is not None and lo is None:
         return "before", hi, "depth"
     if main in behind:

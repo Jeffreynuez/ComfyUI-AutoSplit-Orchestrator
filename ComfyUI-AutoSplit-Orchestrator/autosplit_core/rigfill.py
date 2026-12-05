@@ -7,7 +7,20 @@ it moves.
                the thigh up under the briefs to the hip, the upper arm in
                under the torso / jacket at the shoulder, the neck up behind
                the head. The child's edge where it meets the parent is swept
-               toward the parent by a share of the child's thickness.
+               toward the parent by a share of the child's thickness, and
+               its far end is rounded, as the end of a limb is.
+  joint ends   two pieces of one limb that meet at a joint (upper arm and
+               forearm, forearm and hand, leg and foot) each run on past it
+               with a round end: the disc on the line where they meet, as
+               wide as the limb is there. Turned about the joint, neither
+               piece opens a gap. On Jeffrey's Jorra rig the upper arm ends
+               in a round elbow under the forearm, the hand in a round wrist
+               under the bracer and the foot in an ankle cap under the leg.
+  roots        where a limb joins the trunk and is drawn behind it: a leg
+               runs straight on under the briefs to a round end (root_run);
+               the far arm, hanging along the body, has the ball of its
+               shoulder (root_end) and is as thick behind the torso as the
+               near arm is in front of it (full_width).
   trunk        a torso built from an edit (the split found none under the
                clothes) gets a rigger's outline: it takes the body next to
                it that no label claimed (the shoulder line, the seam between
@@ -61,12 +74,27 @@ def _crop_box(masks, pad, shape):
             min(W, xs.max() + 1 + pad), min(H, ys.max() + 1 + pad))
 
 
-def underlap(child, parent, allowed, length_frac, touch_px=4, step=3):
+def open_disc(mask, r):
+    """Opening by a disc of radius r (what a ball of that size can reach from
+    inside), by two distance transforms: fast however big the disc."""
+    if r < 1 or not mask.any():
+        return mask.copy()
+    pad = int(r) + 2
+    m = np.pad(mask, pad).astype(np.uint8)
+    inner = cv2.distanceTransform(m, cv2.DIST_L2, 5) > r
+    if not inner.any():
+        return np.zeros_like(mask)
+    out = cv2.distanceTransform((~inner).astype(np.uint8), cv2.DIST_L2, 5) <= r
+    return out[pad:-pad, pad:-pad]
+
+
+def underlap(child, parent, allowed, length_frac, touch_px=4, step=3, round_end=False):
     """Pixels where `child` continues under `parent`.
 
     child, parent  full-canvas bool masks (after any fill)
     allowed        where the child may go (hidden behind parts in front of it)
     length_frac    sweep length as a share of the child's thickness
+    round_end      round the far end of the sweep, like the end of a limb
 
     The child's pixels touching the parent are swept along the direction from
     the child's centroid to the parent's, up to the length, and kept inside
@@ -98,6 +126,22 @@ def underlap(child, parent, allowed, length_frac, touch_px=4, step=3):
         stub[yy[ok], xx[ok]] = True
     # close the gaps a rounded sweep leaves, then keep it inside the parent
     stub = cv2.morphologyEx(stub.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
+    if round_end:
+        # the end of a limb is round: each piece of the sweep loses its far
+        # corners to a ball as wide as the piece (no wider than the sweep is
+        # long allows)
+        across = np.array([-v[1], v[0]])
+        n_, lab = cv2.connectedComponents((stub & ~c).astype(np.uint8), connectivity=8)
+        rounded = np.zeros_like(stub)
+        for j in range(1, n_):
+            piece = lab == j
+            py, px_ = np.nonzero(piece)
+            if len(px_) < 20:
+                continue
+            w = float(np.ptp(px_ * across[0] + py * across[1]))
+            r = 0.45 * min(w, 2.0 * L)
+            rounded |= piece & open_disc(c | piece, r) if r >= 3 else piece
+        stub = rounded
     stub &= p & a & ~c
     out = np.zeros_like(child)
     out[y0:y1, x0:x1] = stub
@@ -111,26 +155,226 @@ def _fill_holes(mask):
     return mask | ~np.isin(lab, edge)
 
 
-def limb_ball(limb, toward, centre=0.45, radius=0.62):
-    """The ball at a limb's end: its pixels inside a disc on its main axis,
-    at the end nearest the point `toward` (x, y). The disc's centre sits
-    `centre` limb-thicknesses in from that end and its radius is `radius`
-    thicknesses, so a hanging upper arm gives its shoulder, cut round below."""
-    out = np.zeros_like(limb)
+def joint(a, b, reach=6):
+    """Where two pieces of a limb meet: ((x, y) of the joint, half the limb's
+    width there), or None when they do not touch. The joint is the middle of
+    the line along which the two shapes meet (the longest one, when they meet
+    more than once)."""
+    if cv2 is None or not a.any() or not b.any():
+        return None
+    box = _crop_box([a, b], reach + 2, a.shape)
+    x0, y0, x1, y1 = box
+    ac, bc = a[y0:y1, x0:x1], b[y0:y1, x0:x1]
+    ker = np.ones((2 * reach + 1, 2 * reach + 1), np.uint8)
+    band = ((ac & cv2.dilate(bc.astype(np.uint8), ker).astype(bool))
+            | (bc & cv2.dilate(ac.astype(np.uint8), ker).astype(bool)))
+    # the two sides of one meeting line are one line, seam and all
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(band.astype(np.uint8), ker), connectivity=8)
+    if n < 2:
+        return None
+    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    ys, xs = np.nonzero(band & (lab == k))
+    if len(xs) < 12:
+        return None
+    pts = np.column_stack([xs, ys]).astype(np.float32)
+    mean = pts.mean(0)
+    axis = np.linalg.svd(pts - mean, full_matrices=False)[2][0]
+    t = (pts - mean) @ axis
+    lo, hi = np.percentile(t, [2, 98])
+    c = mean + axis * 0.5 * (lo + hi)
+    return (float(c[0] + x0), float(c[1] + y0)), 0.5 * float(hi - lo)
+
+
+def joint_ends(a, b, grow=1.1, reach=6):
+    """Round ends for two limb pieces that meet at a joint.
+
+    a, b    their shapes (full-canvas bool masks that do not overlap)
+    grow    the ball's radius, in half limb widths at the joint
+    Returns (a with its round end, b with its round end, the joint or None):
+    each piece takes the ball round the joint, inside the limb."""
+    j = joint(a, b, reach)
+    if j is None:
+        return a, b, None
+    (cx, cy), half = j
+    r = grow * half
+    H, W = a.shape
+    x0, y0 = max(0, int(cx - r) - 1), max(0, int(cy - r) - 1)
+    x1, y1 = min(W, int(cx + r) + 2), min(H, int(cy + r) + 2)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    disc = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+    both = (a | b)[y0:y1, x0:x1]
+    k = 2 * reach + 1                         # the seam the two shapes leave between them
+    limb = both | cv2.morphologyEx(both.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)).astype(bool)
+    ball = np.zeros_like(a)
+    ball[y0:y1, x0:x1] = disc & limb
+    return a | ball, b | ball, j
+
+
+def limb_end(limb, toward, centre=0.45, thick=None):
+    """The joint at a limb's end: ((x, y), the limb's thickness). The point
+    sits on the limb's main axis, `centre` thicknesses in from the end
+    nearest the point `toward` (x, y). None for a shape too small to tell.
+    `thick`: the limb's thickness when the shape does not show all of it."""
     ys, xs = np.nonzero(limb)
     if len(xs) < 20:
-        return out
+        return None
     pts = np.column_stack([xs, ys]).astype(np.float32)
     mean = pts.mean(0)
     axis = np.linalg.svd(pts - mean, full_matrices=False)[2][0]
     t = (pts - mean) @ axis
     if (np.asarray(toward, np.float32) - mean) @ axis < 0:
         axis, t = -axis, -t
-    th = thickness(limb)
+    th = thick or thickness(limb)
     c = mean + axis * (float(t.max()) - centre * th)
-    keep = np.hypot(pts[:, 0] - c[0], pts[:, 1] - c[1]) <= radius * th
-    out[ys[keep], xs[keep]] = True
+    return (float(c[0]), float(c[1])), th
+
+
+def disc(shape, centre, r):
+    """A filled disc as a full-canvas bool mask."""
+    H, W = shape
+    out = np.zeros(shape, bool)
+    cx, cy = centre
+    x0, y0 = max(0, int(cx - r) - 1), max(0, int(cy - r) - 1)
+    x1, y1 = min(W, int(cx + r) + 2), min(H, int(cy + r) + 2)
+    if x1 > x0 and y1 > y0:
+        yy, xx = np.ogrid[y0:y1, x0:x1]
+        out[y0:y1, x0:x1] = (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
     return out
+
+
+def limb_ball(limb, toward, centre=0.45, radius=0.62):
+    """The ball at a limb's end: its pixels inside a disc on its main axis,
+    at the end nearest the point `toward` (x, y). The disc's centre sits
+    `centre` limb-thicknesses in from that end and its radius is `radius`
+    thicknesses, so a hanging upper arm gives its shoulder, cut round below."""
+    end = limb_end(limb, toward, centre)
+    if end is None:
+        return np.zeros_like(limb)
+    return limb & disc(limb.shape, end[0], radius * end[1])
+
+
+def full_width(limb, trunk, figure, width, reach=6, taper=None):
+    """A limb that lies along the trunk, half out of sight behind it (the far
+    arm, hanging at the side): what it lacks of its width, on the trunk.
+
+    limb    what shows of it;  trunk: the trunk's shape
+    figure  the character's silhouette: the limb's free edge is where it
+            borders the background
+    width   how thick the limb is when all of it shows (its twin on the
+            other side of the body says)
+    taper   ((x, y) of the limb's joint with the trunk, (x, y) of its next
+            joint, its width there): the limb thins from `width` to that
+            width along the way
+    Everything on the trunk within `width` of the limb's free edge, rounded
+    to a limb's outline. Returns a mask (without the limb itself)."""
+    out = np.zeros_like(limb)
+    if cv2 is None or not limb.any() or width < 4:
+        return out
+    k3 = np.ones((5, 5), np.uint8)
+    free = limb & cv2.dilate((~figure).astype(np.uint8), k3).astype(bool)
+    if free.sum() < 20:
+        return out
+    pad = int(width) + 8
+    x0, y0, x1, y1 = _crop_box([limb], pad, limb.shape)
+    lc, tc, fc = limb[y0:y1, x0:x1], trunk[y0:y1, x0:x1], free[y0:y1, x0:x1]
+    k = 2 * reach + 1
+    on = tc | (cv2.morphologyEx((lc | tc).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)).astype(bool) & ~lc)
+    d = cv2.distanceTransform((~fc).astype(np.uint8), cv2.DIST_L2, 5)
+    wide = float(width)
+    if taper is not None:
+        (rx, ry), (ex, ey), w_end = taper
+        ax, ay = ex - rx, ey - ry
+        n2 = ax * ax + ay * ay
+        if n2 > 1:
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            along = np.clip(((xx - rx) * ax + (yy - ry) * ay) / n2, 0.0, 1.0)
+            wide = width + (w_end - width) * along
+    band = (d <= wide) & on & ~lc
+    # what holds on to the limb, with a limb's round outline
+    whole = open_disc(lc | band, 0.3 * width) | lc
+    n, lab = cv2.connectedComponents(whole.astype(np.uint8), connectivity=8)
+    keep = np.unique(lab[lc])
+    out[y0:y1, x0:x1] = np.isin(lab, keep[keep > 0]) & band
+    return out
+
+
+ROOT_FROM = 5     # root_run measures from this percentile of the meeting line along the limb (5: its nearest point)
+ROOT_DIR = 1.0    # ... and runs along the limb's axis (0) or toward the middle of the trunk (1), or between
+
+
+def root_run(limb, trunk, toward, length_frac, reach=6, thick=None):
+    """A limb that meets the trunk at its end (a leg at the hip) runs on under
+    it: straight on along its own axis, as wide as it is where the two meet,
+    for `length_frac` of its thickness past the nearest point of the line
+    where they meet, with a round end. `toward`: a point (x, y) beyond that
+    end of the limb. Returns a mask on the trunk (without the limb itself).
+
+    The line where a leg meets the briefs may run at a slant (from the crotch
+    up to the hip bone). Measured from its nearest point, the thigh ends at
+    the same height whatever the cut of the briefs; on Jeffrey's rigs that is
+    0.6 to 0.9 of the thigh's thickness above the crotch (Jorra and Salena).
+    It runs toward the middle of the trunk (ROOT_DIR), where the joint is."""
+    out = np.zeros_like(limb)
+    ys, xs = np.nonzero(limb)
+    if cv2 is None or len(xs) < 20 or not trunk.any():
+        return out
+    pts = np.column_stack([xs, ys]).astype(np.float32)
+    mean = pts.mean(0)
+    u = np.linalg.svd(pts - mean, full_matrices=False)[2][0]
+    if (np.asarray(toward, np.float32) - mean) @ u < 0:
+        u = -u
+    if ROOT_DIR:
+        # ... leaning toward the middle of the trunk, where the joint is
+        tc_ = centroid(trunk) - mean
+        tc_ = tc_ / max(1e-6, float(np.linalg.norm(tc_)))
+        u = (1 - ROOT_DIR) * u + ROOT_DIR * tc_.astype(np.float32)
+        u = u / max(1e-6, float(np.linalg.norm(u)))
+    v = np.array([-u[1], u[0]], np.float32)
+    ker = np.ones((2 * reach + 1, 2 * reach + 1), np.uint8)
+    band = limb & cv2.dilate(trunk.astype(np.uint8), ker).astype(bool)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(band.astype(np.uint8), ker), connectivity=8)
+    if n < 2:
+        return out
+    by, bx = np.nonzero(band & (lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))))
+    if len(bx) < 12:
+        return out
+    bp = np.column_stack([bx, by]).astype(np.float32) - mean
+    t0 = float(np.percentile(bp @ u, ROOT_FROM))
+    lo, hi = np.percentile(bp @ v, [1, 99])
+    L = length_frac * (thick or thickness(limb))
+    if L < 2 or hi - lo < 4:
+        return out
+    H, W = limb.shape
+    pad = int(L) + 8
+    x0, y0, x1, y1 = max(0, int(bx.min()) - pad), max(0, int(by.min()) - pad), min(W, int(bx.max()) + pad), min(H, int(by.max()) + pad)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    t = (xx - mean[0]) * u[0] + (yy - mean[1]) * u[1]
+    w = (xx - mean[0]) * v[0] + (yy - mean[1]) * v[1]
+    lc, tc = limb[y0:y1, x0:x1], trunk[y0:y1, x0:x1]
+    both = lc | tc
+    on = both | cv2.morphologyEx(both.astype(np.uint8), cv2.MORPH_CLOSE, ker).astype(bool)
+    run = (t > t0) & (t <= t0 + L) & (w >= lo) & (w <= hi) & on & ~lc
+    # the end of a limb is round, and what does not hold on to the limb is not it
+    whole = open_disc(lc | run, 0.45 * min(float(hi - lo), 2.0 * L)) | lc
+    n, lab = cv2.connectedComponents(whole.astype(np.uint8), connectivity=8)
+    keep = np.unique(lab[lc])
+    out[y0:y1, x0:x1] = np.isin(lab, keep[keep > 0]) & run
+    return out
+
+
+def root_end(limb, trunk, toward, centre=0.45, radius=0.62, reach=6, thick=None):
+    """Where a limb joins the trunk (hip, shoulder): the ball at that end of
+    the limb, as far as it lies on the trunk. `toward`: a point (x, y) beyond
+    that end. Returns (mask of the limb's round end on the trunk, the joint
+    ((x, y), radius)), or (empty mask, None)."""
+    end = limb_end(limb, toward, centre, thick)
+    if end is None:
+        return np.zeros_like(limb), None
+    r = radius * end[1]
+    both = limb | trunk
+    k = 2 * reach + 1                         # the seam the two shapes leave between them
+    both = both | cv2.morphologyEx(both.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)).astype(bool)
+    return disc(limb.shape, end[0], r) & both & ~limb, (end[0], r)
 
 
 def _under_neck(torso, neck, margin=12):
