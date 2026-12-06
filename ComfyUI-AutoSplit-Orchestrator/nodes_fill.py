@@ -38,11 +38,11 @@ import time
 import numpy as np
 
 try:
-    from .autosplit_core import ownership, peel, peelcheck, rigfill
+    from .autosplit_core import facerig, ownership, peel, peelcheck, rigfill
     from .autosplit_core.fillmerge import merge
     from .autosplit_core.parts import back_to_front, exploded, load_pass
 except ImportError:  # pragma: no cover - loaded outside the package (tests)
-    from autosplit_core import ownership, peel, peelcheck, rigfill
+    from autosplit_core import facerig, ownership, peel, peelcheck, rigfill
     from autosplit_core.fillmerge import merge
     from autosplit_core.parts import back_to_front, exploded, load_pass
 
@@ -335,6 +335,14 @@ class AutoSplitFillKlein:
                                     "both passes" if len(opaque) > 1 else "its parts"))
         src = _to_rgb(image)
         H, W = src.shape[:2]
+        if len(runs) > 1:
+            # a facial pass that names an eye's white and its lids is made into
+            # a face rig first (whole eyeballs and irises, lids, lips and nose
+            # with their skin, the mouth's inside, teeth); the rest of the fill
+            # then works with that face
+            rigged = face_dir.rstrip("/\\") + "_filled"
+            if facerig.rig_pass(face_dir, body_dir, src, rigged, log=log):
+                runs[1] = rigged
         jobs = peel.plan_runs(runs, src, base_layer=base_layer or peel.BASE_LAYER, build_torso=build_torso,
                               back_panels=back_panels)
         edits = [j for j in jobs if not peel.is_rule(j)]
@@ -432,6 +440,8 @@ class AutoSplitFillKlein:
         pbar.update(1)
         log("done in %.0fs" % (time.time() - t0))
         log("  Output: %s" % out)
+        if len(runs) > 1 and runs[1] != face_dir:
+            log("  Face:   %s" % runs[1])
 
         # preview: the filled split pulled apart, beside the edits, all cropped
         # to the character

@@ -1753,6 +1753,123 @@ def test_fill_merge_joins_a_missed_piece_to_the_garment_it_is_made_like():
     assert any("a piece of 'harness' no label found joins it" in ln for ln in lines)
 
 
+def _face_picture():
+    """A head with one eye, a brow, a nose and a mouth, the way a facial pass
+    finds them: (H, W, picture, face mask, {label: mask})."""
+    H, W = 400, 400
+    yy, xx = np.mgrid[0:H, 0:W]
+    skin_c, white_c, lash_c, liner_c, lip_c = (200, 140, 100), (225, 225, 225), (20, 20, 40), (190, 20, 20), (150, 60, 60)
+    face = ((xx - 200) / 150.0) ** 2 + ((yy - 200) / 180.0) ** 2 <= 1
+    opening = ((xx - 150) / 40.0) ** 2 + ((yy - 150) / 16.0) ** 2 <= 1
+    lash = (((xx - 150) / 46.0) ** 2 + ((yy - 148) / 22.0) ** 2 <= 1) & (yy < 150) & ~opening
+    liner = (((xx - 150) / 44.0) ** 2 + ((yy - 152) / 21.0) ** 2 <= 1) & (yy >= 150) & ~opening
+    iris_all = (xx - 155) ** 2 + (yy - 142) ** 2 <= 14 ** 2            # its top is under the lash line
+    iris = iris_all & opening
+    brow = rect(H, W, 70, 82, 105, 200)
+    nose = ((xx - 215) / 22.0) ** 2 + ((yy - 215) / 40.0) ** 2 <= 1
+    up_lip = (((xx - 200) / 45.0) ** 2 + ((yy - 300) / 12.0) ** 2 <= 1) & (yy < 300)
+    lo_lip = (((xx - 200) / 40.0) ** 2 + ((yy - 300) / 14.0) ** 2 <= 1) & (yy >= 300)
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    rgb[face] = skin_c
+    rgb[opening] = white_c
+    rgb[iris] = (90, 50, 30)
+    rgb[iris & ((xx - 155) ** 2 + (yy - 142) ** 2 <= 36)] = (10, 10, 10)
+    rgb[lash | brow] = lash_c
+    rgb[liner] = liner_c
+    rgb[nose] = (215, 150, 105)
+    rgb[up_lip] = lip_c
+    rgb[lo_lip] = (190, 90, 90)
+    masks = {"right eye": opening | lash, "right eyeball": opening & ~iris, "right upper eyelid": lash,
+             "right lower eyelid": liner, "right eyebrow": brow, "nose": nose, "upper lips": up_lip, "lower lips": lo_lip}
+    return H, W, rgb, face, masks, iris_all
+
+
+def test_the_face_is_cut_like_a_rig():
+    from autosplit_core import facerig
+    H, W, rgb, face, masks, iris_all = _face_picture()
+    assert facerig.has_rig_labels(masks) and not facerig.has_rig_labels(["left eye", "nose", "lips"])
+    feats = np.zeros((H, W), bool)
+    for m in masks.values():
+        feats |= m
+    made = facerig.build(masks, rgb, face & ~feats, log=lambda s: None)
+    by = {t: (alpha, paint) for t, alpha, paint, _ in made}
+    # back to front as a face rig is stacked; the eye that was only one label is four parts
+    # (the nose goes under the lids of the near eye: the only one here)
+    assert [t for t, *_ in made] == ["mouth", "upper teeth", "lower teeth", "upper lips", "lower lips", "nose", "right eyeball",
+                                     "right iris", "right lower eyelid", "right upper eyelid", "right eyebrow"]
+    solid = {t: a == 255 for t, (a, _) in by.items()}
+    # the iris is what the eye leaves, and is whole: also the part under the lash line
+    iris = solid["right iris"]
+    assert iris[150, 155] and iris[130, 155] and abs(int(iris.sum()) - int(iris_all.sum())) < 0.12 * iris_all.sum()
+    # the eyeball runs on under the lids, and nowhere past what hides it
+    ball, lids = solid["right eyeball"], solid["right upper eyelid"] | solid["right lower eyelid"]
+    opening = masks["right eyeball"] | iris
+    assert ball[150, 120] and ball[131, 150] and not (ball & ~opening & ~lids).any()
+    assert tuple(by["right eyeball"][1][131, 150]) != tuple(rgb[131, 150])          # painted there, in the white's tone
+    # a lid is its lash line and solid skin beside it, fading out
+    up = by["right upper eyelid"][0]
+    assert up[128, 150] == 255 and up[118, 150] == 255 and 0 < up[100, 150] < 255 and up[86, 150] == 0
+    assert solid["right upper eyelid"][150, 150] == 0 and by["right upper eyelid"][1] is None
+    # the mouth's inside and the teeth, which the picture does not show, lie behind the lips
+    lips = solid["upper lips"] | solid["lower lips"]
+    for t in ("mouth", "upper teeth", "lower teeth"):
+        assert solid[t].any() and not (solid[t] & ~lips).any(), t
+    assert solid["mouth"][300, 200] and solid["upper teeth"].sum() < solid["mouth"].sum()
+    # an upper lip carries the skin above it, not below the mouth
+    assert by["upper lips"][0][285, 200] == 255 and by["upper lips"][0][325, 200] == 0
+    # put back together over the bare face they give the picture
+    acc = rgb.astype(np.float32).copy()
+    acc[feats] = (0, 255, 0)                                   # what is under a feature must never show
+    for t, alpha, paint, _ in made:
+        a = alpha[..., None].astype(np.float32) / 255.0
+        acc = (1 - a) * acc + a * (rgb if paint is None else paint)
+    assert np.abs(acc - rgb).max() <= 1.0
+
+
+def test_a_facial_pass_is_written_again_as_a_face_rig_and_the_face_under_it_is_plain_skin():
+    import json
+    import tempfile
+    from autosplit_core import checks, facerig, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, rgb, face, masks, _ = _face_picture()
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [("face", face, rgb)])
+    facial = _write_pass(os.path.join(root, "face"), W, H, [(t, m, rgb) for t, m in masks.items()], facial=True)
+    lines = []
+    tags = facerig.rig_pass(facial, body, rgb, os.path.join(root, "face_filled"), log=lines.append)
+    assert "right iris" in tags and "mouth" in tags and "right eye" not in tags
+    rig = load_pass(os.path.join(root, "face_filled"))
+    assert all(p.facial for p in rig) and [p.tag for p in back_to_front(rig)] == tags
+    # a rig is not rigged again, and a pass without the labels is left alone
+    assert facerig.rig_pass(os.path.join(root, "face_filled"), body, rgb, os.path.join(root, "again")) == []
+    plain = _write_pass(os.path.join(root, "plain"), W, H, [("nose", masks["nose"], rgb)], facial=True)
+    assert facerig.rig_pass(plain, body, rgb, os.path.join(root, "none")) == [] and not os.path.exists(os.path.join(root, "none"))
+    # the fill: the face is plain skin under every feature, and the picture comes back
+    out = os.path.join(root, "filled")
+    plan = [{"skin_under": {"tag": "face", "features": tags}}]
+    fillmerge.merge([body, os.path.join(root, "face_filled")], rgb, plan, out, log=lines.append)
+    blank = _on_canvas({p.tag: p for p in load_pass(out)}["face"], H, W)
+    skin = np.array((200, 140, 100))
+    for y, x in ((150, 150), (215, 215), (300, 200), (76, 150)):          # eye, nose, mouth, brow
+        assert blank[y, x, 3] == 255 and np.abs(blank[y, x, :3].astype(int) - skin).max() <= 12, (y, x, blank[y, x])
+    res = checks.rest_pose(back_to_front(load_pass(out) + rig), rgb)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0, res
+
+
+def test_a_wash_goes_on_from_the_colours_round_a_hole_without_a_seam():
+    H, W = 80, 120
+    rgb = np.zeros((H, W, 3), np.uint8)
+    rgb[..., 0] = np.linspace(60, 220, W).astype(np.uint8)[None, :]          # a ramp from left to right
+    rgb[..., 1] = 120
+    hole = rect(H, W, 20, 60, 40, 90)
+    spoiled = rgb.copy()
+    spoiled[hole] = (0, 255, 0)
+    out = rigfill.wash(spoiled, ~hole)
+    assert np.abs(out[~hole] - rgb[~hole]).max() < 0.5                       # what is known stays
+    assert np.abs(out[hole] - rgb[hole]).max() < 14                          # the ramp goes on through the hole
+    assert np.abs(out[40, 41] - out[40, 39]).max() < 8                       # and meets its edge
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

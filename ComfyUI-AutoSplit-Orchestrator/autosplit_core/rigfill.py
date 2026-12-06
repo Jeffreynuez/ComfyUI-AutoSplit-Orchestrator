@@ -587,6 +587,31 @@ def nearest_colours(rgb, src, target, inset=6, smooth=0):
     return rgb[near[0], near[1]]
 
 
+def wash(rgb, known, rounds=150):
+    """`rgb` with everything outside `known` painted as a smooth wash of the
+    known colours round it: each pixel gets the colours near it, from as far
+    as it takes to find some (push-pull over an image pyramid), then the
+    wash is evened out until it meets the known pixels without a seam. For
+    skin where a feature was: no streaks, no edges, just the shading going on.
+    Returns HxWx3 float32."""
+    a = known.astype(np.float32)
+    c = rgb.astype(np.float32) * a[..., None]
+    levels = [(c, a)]
+    while min(levels[-1][1].shape) > 2:
+        levels.append((cv2.pyrDown(levels[-1][0]), cv2.pyrDown(levels[-1][1])))
+    c, a = levels[-1]
+    cur = c / np.maximum(a, 1e-4)[..., None]
+    for c, a in reversed(levels[:-1]):
+        up = cv2.pyrUp(cur, dstsize=(a.shape[1], a.shape[0]))
+        t = np.clip(a, 0.0, 1.0)[..., None]
+        cur = c + (1.0 - t) * up
+    fixed = rgb.astype(np.float32)
+    for _ in range(rounds):
+        cur = cv2.blur(cur, (3, 3))
+        cur[known] = fixed[known]
+    return cur
+
+
 def main_islands(mask, min_share=0.1):
     """The mask without islands smaller than `min_share` of its largest one
     (stray cuffs or specks left by ownership)."""

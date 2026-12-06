@@ -1592,15 +1592,27 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         under = [names_idx[t] for t in su.get("features", []) if t in names_idx]
         face, rgb = part_paint(tag)
         k = px(9, 3) | 1
-        region = np.isin(owner, under) & cv2.dilate(face.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
+        # (inside the face as the split found it: its mask runs on under the
+        # features, which own those pixels in the picture)
+        whole = face | btf[names_idx[tag]][1]
+        region = np.isin(owner, under) & cv2.dilate(whole.astype(np.uint8), np.ones((k, k), np.uint8)).astype(bool)
         if region.sum() < 20:
             continue
+        # a face-rig part carries a see-through margin of the skin round it
+        # (facerig): the face shows through that, so there it keeps the picture
+        solid = np.zeros((H, W), bool)
+        for t in su.get("features", []):
+            q = part_of.get(t)
+            if q is not None:
+                solid |= q.full_mask(W, H, 255 if "face_rig" in (q.meta.get("flags") or []) else 128)
+        soft = region & ~solid
         x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(region), 0.1, (H, W))
-        known = face[y0:y1, x0:x1] & ~region[y0:y1, x0:x1]
-        crop = rgb[y0:y1, x0:x1].copy()
-        crop[~known] = 0
-        hole = (~known & (region[y0:y1, x0:x1] | ~face[y0:y1, x0:x1])).astype(np.uint8)
-        filled = cv2.inpaint(np.ascontiguousarray(crop), hole, 7, cv2.INPAINT_TELEA)
+        known = (face[y0:y1, x0:x1] & ~region[y0:y1, x0:x1]) | soft[y0:y1, x0:x1]
+        crop = src_rgb[y0:y1, x0:x1].copy() if soft.any() else rgb[y0:y1, x0:x1].copy()
+        crop[known & ~soft[y0:y1, x0:x1]] = rgb[y0:y1, x0:x1][known & ~soft[y0:y1, x0:x1]]
+        # plain skin as a smooth wash of the skin round the feature
+        filled = known[..., None] * crop.astype(np.float32) + (~known)[..., None] * rigfill.wash(crop, known)
+        filled = np.clip(np.round(filled), 0, 255).astype(np.uint8)
         r = region[y0:y1, x0:x1]
         rec = added.setdefault(tag, _new_rec(H, W))
         rec["mask"][y0:y1, x0:x1] |= r
