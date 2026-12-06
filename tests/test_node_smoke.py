@@ -177,9 +177,15 @@ def test_group_line_makes_one_part_from_several_labels():
         torch.from_numpy(img)[None], torch.from_numpy(np.repeat(depth[..., None], 3, 2))[None],
         model, "hair\ntorso\nhead = face + hair_front - eye\nwaist wrap = sash + belt + buckle", "fake", "smoke",
         padding=4, confidence_threshold=0.3, occlusion_threshold=0.15, mask_expand_pixels=4,
-        output_mode="alpha_mask", run_id="run2", depth_near="bright")
+        output_mode="alpha_mask", run_id="run2", depth_near="bright", save_group_pieces=True)
     report, _ = result["result"]
     meta = json.load(open(result["ui"]["autosplit"][0]["metadata"]))
+    # on request, what every label of a group line found on its own, next to the parts
+    from PIL import Image
+    pieces = os.path.join(os.path.dirname(result["ui"]["autosplit"][0]["metadata"]), "pieces")
+    assert sorted(os.listdir(pieces)) == ["belt.png", "eye.png", "face.png", "hair_front.png", "sash.png"], os.listdir(pieces)
+    assert (np.asarray(Image.open(os.path.join(pieces, "sash.png"))) > 0).sum() == int(SASH.sum())
+    assert "group pieces: 5 mask(s) saved" in report
     tags = {p["tag"]: p for p in meta["parts"]}
     assert set(tags) == {"head", "hair_back", "torso", "waist wrap"}, list(tags)
     ww = tags["waist wrap"]

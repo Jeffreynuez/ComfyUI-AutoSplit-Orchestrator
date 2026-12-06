@@ -166,6 +166,10 @@ class AutoSplitOrchestratorSAM3:
                     "forceInput": True,
                     "tooltip": "Wire from Head Crop + Upscale 'transform' on the facial pass so part positions are written in full-image coordinates."
                 }),
+                "save_group_pieces": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "For group lines (name = a + b - c): also save what each label found on its own, as a black and white mask in a 'pieces' folder next to the parts. For seeing which label took what when a grouped part comes out wrong."
+                }),
             }
         }
 
@@ -959,6 +963,31 @@ class AutoSplitOrchestratorSAM3:
         grid = torch.cat(grid_rows, dim=0)
         return grid.unsqueeze(0)
 
+    @staticmethod
+    def _save_pieces(items, groups, cuts, folder):
+        """What each label of a group line found on its own, before the
+        pieces are joined and cut: one black and white mask per label, in
+        `folder`. Returns lines for the report."""
+        import numpy as np
+        from PIL import Image
+        by = {it["name"].lower(): it for it in items}
+        wanted = []
+        for name, pieces in groups.items():
+            for lab in list(pieces) + list((cuts or {}).get(name, [])):
+                if lab.lower() not in wanted:
+                    wanted.append(lab.lower())
+        os.makedirs(folder, exist_ok=True)
+        saved = 0
+        for lab in wanted:
+            it = by.get(lab)
+            if it is None or it["mask"] is None:
+                continue
+            m = np.asarray(it["mask"], bool)
+            Image.fromarray(np.where(m, 255, 0).astype(np.uint8), "L").save(
+                os.path.join(folder, "%s.png" % lab.replace(" ", "_").replace("/", "_")))
+            saved += 1
+        return ["  INFO  group pieces: %d mask(s) saved in %s" % (saved, folder)]
+
     # -------------------------------------------------
     # Main pipeline
     # -------------------------------------------------
@@ -975,7 +1004,7 @@ class AutoSplitOrchestratorSAM3:
                      write_metadata_sidecar=True,
                      florence2_model=None, run_id="", depth_near="bright",
                      character_facing="front", order_method="evidence",
-                     crop_transform="", retry_confidence=0.2):
+                     crop_transform="", retry_confidence=0.2, save_group_pieces=False):
         """
         Phase 1    segment every label (SAM 3, all instances kept)
         Phase 1.5  name bilateral pairs from geometry, split hair by depth
@@ -1216,14 +1245,24 @@ class AutoSplitOrchestratorSAM3:
                     mate["flags"].append("lr_overlap")
 
         # group lines: the pieces found become one part
-        items, group_notes = core_labels.merge_groups(items, groups, cuts, plain)
+        if save_group_pieces and groups:
+            report_lines.extend(self._save_pieces(items, groups, cuts, os.path.join(output_dir, "pieces")))
+        rgb_u8 = (image[0].cpu().numpy()[..., :3] * 255).clip(0, 255).astype(np.uint8) if (groups and cuts) else None
+        items, group_notes = core_labels.merge_groups(items, groups, cuts, plain, rgb=rgb_u8)
 
         # ------------------------------------------------------------------
         # Phase 2: clean, order, save
         # ------------------------------------------------------------------
         for it in items:
             if it["mask"] is not None:
-                it["mask"] = core_masks.clean(it["mask"])
+                if it.get("group"):
+                    # a joined part: its islands were judged piece by piece (labels.join_pieces),
+                    # and filling its holes must not give back what a cut took
+                    it["mask"] = core_masks.clean(it["mask"], island_min_frac=0.0)
+                    if it.get("cut_mask") is not None:
+                        it["mask"] = it["mask"] & ~it["cut_mask"]
+                else:
+                    it["mask"] = core_masks.clean(it["mask"])
                 if not it["mask"].any():
                     it["mask"] = None
                     it["flags"].append("empty_after_clean")

@@ -107,6 +107,7 @@ Used by the fill node (nodes_fill.py) and by tools/peel_merge.py (CLI).
 """
 import json
 import os
+import re
 import shutil
 
 import numpy as np
@@ -135,6 +136,10 @@ ROOT_FADE = 60           # what a limb has under the trunk turns into its shade 
 EDGE_SMOOTH = 12         # a body part's out-of-sight outline is smoothed by a ball of this radius (px at 3200)
 LIMB_BITE = 0.9          # ... a limb's has no bite a ball of this share of its thickness cannot enter
 LIMB_EVEN = 0.07         # ... and no wobble: it is evened out over this share of its thickness
+HAND_BITE = 0.6          # a garment shown whole by an edit has no bite, under a hand, a ball of this share of its thickness cannot enter
+JOIN_SHARE = 0.08        # an unlabelled piece joins a garment it touches when it is at most this share of it,
+JOIN_LIKE = 0.6          # ... this share of it is in that garment's colours,
+JOIN_LEAD = 0.2          # ... and no other neighbour explains it nearly as well
 SEAM_SMOOTH = 14         # the line two body parts are cut along is evened out over this distance (px at 3200)
 TRACE = None             # a list here collects (tag, source, mask) of what the rules paint (for debugging)
 ROOT_MIN_HIDDEN = 0.4    # a limb's end under the trunk is painted when this share of it is out of sight
@@ -1116,6 +1121,16 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             for s in sources:
                 if s in peeled:
                     A |= peeled[s]
+            # a part the edit was asked to remove and left on: what the edit
+            # shows where that part is, is that part
+            still = [names_idx[t] for t in step.get("kept", {}).get(tag, []) if t in names_idx]
+            if still:
+                on = np.isin(owner, still)
+                if (A & on).any():
+                    log("peel '%s' from %s: nothing taken from under %s, which the edit left on (%d px)" % (
+                        tag, os.path.basename(step["image"]),
+                        ", ".join("'%s'" % t for t in step["kept"][tag]), int((A & on).sum())))
+                    A &= ~on
             if A.any():
                 A_of[tag] = A
         if not no_own and (step.get("skin_by_edit") or step.get("joints")):
@@ -1267,6 +1282,25 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             for n_piece, piece in enumerate(pieces):
                 if not piece["touches"]:
                     continue                      # nothing next to it: not part of the character
+                # a small piece that touches a garment and is made of that
+                # garment's colours, and of no other neighbour's, is a piece
+                # of it no label found (the bead and tassel at the end of a
+                # strap, half behind a hand): it joins it
+                if not peel.is_bare(src_rgb, piece["mask"], skin_lab):
+                    likes = {j: extras.explained(src_rgb[piece["mask"]], src_rgb[owner == j])
+                             for j, n in piece["touches"].items() if n >= 8}
+                    mine = [j for j in likes if peel.category(order[j].tag) in ("garment", "hair")
+                            and order[j].tag not in extra_tags and not order[j].facial
+                            and piece["area"] <= JOIN_SHARE * int((owner == j).sum())]
+                    if mine:
+                        j = max(mine, key=likes.get)
+                        if likes[j] >= JOIN_LIKE and all(likes[j] >= v + JOIN_LEAD for i_, v in likes.items() if i_ != j):
+                            owner[piece["mask"]] = j
+                            gap_px[order[j].tag] = gap_px.get(order[j].tag, 0) + piece["area"]
+                            x0, y0, x1, y1 = piece["box"]
+                            log("a piece of '%s' no label found joins it: %d px at x %d-%d, y %d-%d (%d%% in its colours)" % (
+                                order[j].tag, piece["area"], x0, x1, y0, y1, round(100 * likes[j])))
+                            continue
                 front, behind = extras.depth_votes(piece, owner, near, band=px(8, 3))
                 under, worn_on = [], []
                 main_i = max(piece["touches"], key=piece["touches"].get)
@@ -1633,7 +1667,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             parent |= part_paint(t)[0]
         allowed, front = ownership.hidden_candidates(btf, tag, box=(0, 0, W, H), owner=owner)
         stub = rigfill.underlap(child, parent, allowed, float(u.get("length", 0.5)),
-                                round_end=bool(u.get("round")))
+                                round_end=bool(u.get("round")), strands=bool(u.get("strands")))
         if stub.sum() < 50:
             continue
         if tag in caps:
@@ -1748,6 +1782,11 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         cov[ya:yb, xa:xb] |= sub[..., 3] >= 128
         seen[ya:yb, xa:xb] |= sub[..., 3] > 0
 
+    def _hand(t):
+        t = re.sub(r" extra \d+$", "", t)                    # (a glove no label found is named after its hand)
+        return peel.category(t) == "body" and peel.limb_slot(t) == ("arm", 2)
+    hand_like = np.array([_hand(t) for t, _ in btf] + [False])   # (the last one answers for "no part", -1)
+
     def build(p):
         """The filled part: (RGBA canvas, mask), or None when the split's own
         file stands as it is."""
@@ -1830,6 +1869,26 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                         cols = rigfill.nearest_colours(np.ascontiguousarray(canvas[c][..., :3]), mc, fill,
                                                        inset=px(6, 2), smooth=px(21, 5) | 1)
                         ys, xs = np.nonzero(fill)
+                        canvas[c][ys, xs, :3] = cols
+                        canvas[c][ys, xs, 3] = 255
+                        mc[ys, xs] = True
+                        n_add += len(ys)
+                        n_smooth = len(ys)
+                elif peel.category(tag) == "garment" and "peel_fidelity" in rec:
+                    # The edit that showed the garment whole kept the arms. Where
+                    # a hand hangs in front of it the split of the edit cut the
+                    # hand's shape out of the garment: a bite in its side. The
+                    # garment runs on behind the hand. (Only a hand: an arm lies
+                    # along the body, and what a jacket does under it is not a
+                    # bite to be closed.)
+                    under = (owner[c] > idx) & hand_like[owner[c]] & ~by_bg[c]
+                    bite = np.zeros_like(mc)
+                    if under.any():
+                        bite = rigfill.close_disc(mc, HAND_BITE * rigfill.thickness(mc)) & under & ~mc
+                    if bite.sum() >= 20:
+                        cols = rigfill.nearest_colours(np.ascontiguousarray(canvas[c][..., :3]), mc, bite,
+                                                       inset=px(6, 2), smooth=px(21, 5) | 1)
+                        ys, xs = np.nonzero(bite)
                         canvas[c][ys, xs, :3] = cols
                         canvas[c][ys, xs, 3] = 255
                         mc[ys, xs] = True

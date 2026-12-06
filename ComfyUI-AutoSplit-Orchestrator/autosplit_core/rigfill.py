@@ -126,13 +126,19 @@ def shade_tone(rgb_pixels, lo=15, hi=40):
     return cv2.cvtColor(med, cv2.COLOR_LAB2RGB).reshape(3)
 
 
-def underlap(child, parent, allowed, length_frac, touch_px=4, step=3, round_end=False):
+STRAND_LONG = 2.0    # a piece of a part this many times longer than wide where it meets another is a strand
+
+
+def underlap(child, parent, allowed, length_frac, touch_px=4, step=3, round_end=False, strands=False):
     """Pixels where `child` continues under `parent`.
 
     child, parent  full-canvas bool masks (after any fill)
     allowed        where the child may go (hidden behind parts in front of it)
     length_frac    sweep length as a share of the child's thickness
     round_end      round the far end of the sweep, like the end of a limb
+    strands        each place the child meets the parent runs on its own way:
+                   a strap that comes in at a slant goes on at that slant
+                   (the braids of a harness under the belt they hang from)
 
     The child's pixels touching the parent are swept along the direction from
     the child's centroid to the parent's, up to the length, and kept inside
@@ -156,12 +162,39 @@ def underlap(child, parent, allowed, length_frac, touch_px=4, step=3, round_end=
     v /= n
     h, w = c.shape
     stub = np.zeros_like(c)
-    ys, xs = np.nonzero(contact)
-    for t in np.arange(step, L + step, step):
-        yy = np.round(ys + v[1] * t).astype(int)
-        xx = np.round(xs + v[0] * t).astype(int)
-        ok = (yy >= 0) & (yy < h) & (xx >= 0) & (xx < w)
-        stub[yy[ok], xx[ok]] = True
+    sweeps = [(contact, v)]
+    if strands:
+        # every place they meet by itself: a long thin piece of the child
+        # there (a strap) gives its own direction, a wide one keeps the
+        # common one
+        sweeps = []
+        n_, lab = cv2.connectedComponents(contact.astype(np.uint8), connectivity=8)
+        for j in range(1, n_):
+            piece = lab == j
+            py, px_ = np.nonzero(piece)
+            across = float(max(np.ptp(px_), np.ptp(py))) + 1.0
+            reach = int(2.5 * across) + 4
+            y_, x_ = int(py.mean()), int(px_.mean())
+            win = c[max(0, y_ - reach):y_ + reach + 1, max(0, x_ - reach):x_ + reach + 1]
+            wy, wx = np.nonzero(win)
+            d = v
+            if len(wx) >= 30:
+                pts = np.column_stack([wx, wy]).astype(np.float32)
+                pts -= pts.mean(0)
+                _, sv, vt = np.linalg.svd(pts, full_matrices=False)
+                if sv[1] > 1e-6 and sv[0] / sv[1] >= STRAND_LONG:
+                    d = vt[0].astype(np.float64)
+                    d = d if d @ v >= 0 else -d
+                    if d @ v < 0.3:
+                        d = v                         # it lies along the edge they share: not coming in
+            sweeps.append((piece, d))
+    for piece, d in sweeps:
+        ys, xs = np.nonzero(piece)
+        for t in np.arange(step, L + step, step):
+            yy = np.round(ys + d[1] * t).astype(int)
+            xx = np.round(xs + d[0] * t).astype(int)
+            ok = (yy >= 0) & (yy < h) & (xx >= 0) & (xx < w)
+            stub[yy[ok], xx[ok]] = True
     # close the gaps a rounded sweep leaves, then keep it inside the parent
     stub = cv2.morphologyEx(stub.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
     if round_end:

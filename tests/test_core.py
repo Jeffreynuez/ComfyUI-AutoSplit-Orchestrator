@@ -1400,6 +1400,359 @@ def test_fill_merge_gives_a_limb_one_smooth_outline_out_of_sight():
     assert res["differs_px"] == 0 and res["missing_px"] == 0
 
 
+def _skirt_under_belt_and_panel():
+    """A skirt with a belt across its top and a panel hanging over its middle.
+    The edit took the belt off and left the panel on."""
+    H, W = 400, 600
+    tan, belt_c, panel_c, bgc = (190, 150, 80), (120, 30, 30), (230, 220, 190), (90, 90, 90)
+    skirt = rect(H, W, 100, 300, 100, 500)
+    belt, panel = rect(H, W, 100, 170, 100, 500), rect(H, W, 170, 300, 260, 340)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    src[skirt] = tan
+    src[belt] = belt_c
+    src[panel] = panel_c
+    btf = [("skirt", skirt & ~belt & ~panel), ("belt", belt), ("panel", panel)]
+    edit = src.copy()
+    edit[belt] = tan                                  # the belt gone, the panel still there
+    return H, W, src, btf, edit, skirt
+
+
+def test_a_part_the_edit_left_on_is_named_and_nothing_is_taken_from_under_it():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge, peelcheck
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, btf, edit, skirt = _skirt_under_belt_and_panel()
+    owner, _ = ownership.owner_map(btf)
+    sil = rigfill.picture_silhouette(src)
+    job = {"name": "garment_skirt", "parts": {"skirt": ["skirt"]}, "removes": ["belt", "panel"]}
+    r = peelcheck.check(job, btf, owner, src, edit, {"skirt": skirt}, sil)
+    t = r["targets"]["skirt"]
+    # worth having (the belt is gone), worth making again (the panel is not), and the panel is named
+    assert t["ok"] and t["redo"] and t["kept"] == ["panel"] and "still there: 'panel'" in t["why"]
+    assert peelcheck.kept_layers(r) == {"skirt": ["panel"]} and peelcheck.kept_layers(r, ["belt"]) == {}
+    assert peelcheck.left_on(r)                     # worth asking for in other words
+    # an edit that took both off names none
+    both = edit.copy()
+    both[skirt] = src[150 + 60, 120]
+    r2 = peelcheck.check(job, btf, owner, src, both, {"skirt": skirt}, sil)
+    assert r2["targets"]["skirt"]["kept"] == [] and not peelcheck.left_on(r2)
+    assert peelcheck.left_on(peelcheck.check(job, btf, owner, src, both, {}, sil))      # it showed no skirt at all
+    # the merge step carries it, and takes the skirt from under the belt only
+    step = peel.peel_step(job, "e.png", "run", {"skirt": ["skirt"]}, kept=peelcheck.kept_layers(r))
+    assert step["kept"] == {"skirt": ["panel"]}
+    assert "kept" not in peel.peel_step(job, "e.png", "run", {"skirt": ["skirt"]})
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [(t_, m, src) for t_, m in btf])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("skirt", skirt, edit)])
+    Image.fromarray(edit).save(os.path.join(root, "peel.png"))
+    lines = []
+    for name, kept, under_panel in (("with", peelcheck.kept_layers(r), 0), ("without", None, 255)):
+        out = os.path.join(root, name)
+        plan = [peel.peel_step(job, os.path.join(root, "peel.png"), run, {"skirt": ["skirt"]}, kept=kept)]
+        fillmerge.merge([body], src, plan, out, log=lines.append)
+        part = _on_canvas({p.tag: p for p in load_pass(out)}["skirt"], H, W)
+        assert part[130, 300, 3] == 255 and tuple(part[130, 300, :3]) != tuple(src[130, 300])   # under the belt: skirt
+        assert part[240, 300, 3] == under_panel, name       # under the panel: the panel's own paint, or nothing
+        res = checks.rest_pose(back_to_front(load_pass(out)), src)
+        assert res["differs_px"] == 0 and res["missing_px"] == 0
+    assert any("nothing taken from under 'panel'" in ln for ln in lines)
+
+
+def test_a_grouped_part_is_named_by_its_pieces_and_is_what_they_are():
+    assert peel.line_pieces("dress = loincloth + braided border - tan skirt") == ["loincloth", "braided border"]
+    assert peel.line_pieces("skirt = tan skirt") == ["tan skirt"] and peel.line_pieces("t-shirt") == []
+    assert peel.line_pieces(None) == []
+    H, W = 400, 600
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    face = rect(H, W, 10, 60, 270, 330)
+    skirt = rect(H, W, 100, 300, 100, 500)
+    dress, belt = rect(H, W, 150, 300, 220, 380), rect(H, W, 100, 150, 100, 500)
+    rgb[face] = (228, 170, 140)
+    rgb[skirt] = (190, 150, 80)
+    rgb[dress] = (90, 40, 45)
+    rgb[belt] = (120, 30, 30)
+    btf = [("face", face), ("skirt", skirt & ~dress & ~belt), ("dress", dress), ("waist wrap", belt)]
+    lines = {"skirt": "skirt = tan skirt", "dress": "dress = loincloth + braided border - tan skirt",
+             "waist wrap": "waist wrap = red sash + leather belt"}
+    jobs = peel.plan(btf, rgb, lines=lines)
+    job = next(j for j in jobs if j.get("targets") == ["skirt"])
+    asks = [job["prompt"], job["retry"]["prompt"]]
+    # in the words the split found the pieces under; "the dark red dress" names nothing in the picture
+    plain = next(a for a in asks if a.startswith("Remove "))
+    assert "Remove the loincloth, the braided border, the red sash and the leather belt that lie over the tan skirt" in plain
+    assert "dress" not in plain and "so that the tan skirt is fully visible" in plain
+    # ... and the other way to ask: the character in nothing but the skirt
+    alone = next(a for a in asks if a.startswith("Edit this 2D character illustration. Remove "))
+    assert "so that the character wears only the tan skirt over the character's plain base body, with a plain" in alone
+    assert "The tan skirt is whole and complete, in one piece." in alone
+    assert job["prompt"] == plain and job["claim_unowned"] is True
+    # the two ways remove different things, and the check is told which
+    assert job["removes"] == ["dress", "waist wrap"] and job["retry"]["removes"] == ["dress", "waist wrap"]
+    ways = peel.variants(job)
+    assert ways[0] is job and ways[1]["prompt"] == alone and ways[1]["name"] == job["name"]
+    assert peel.variants({"prompt": "only one", "retry": None}) == [{"prompt": "only one", "retry": None}]
+    # under three things (or with a third of it covered) that way is tried first
+    pouch = rect(H, W, 160, 220, 400, 470)
+    rgb3 = rgb.copy()
+    rgb3[pouch] = (110, 80, 50)
+    btf3 = [("face", face), ("skirt", skirt & ~dress & ~belt & ~pouch), ("dress", dress), ("waist wrap", belt), ("pouch", pouch)]
+    job3 = next(j for j in peel.plan(btf3, rgb3, lines=lines) if j.get("targets") == ["skirt"])
+    assert job3["prompt"].startswith("Edit this 2D character illustration. Remove ") and job3["retry"]["prompt"].startswith("Remove the loincloth")
+    assert "wears only the tan skirt" in job3["prompt"] and "the brown pouch" in job3["prompt"]
+    assert set(job3["removes"]) == {"dress", "waist wrap", "pouch"}
+    # a part made of a loincloth and a braided border is no wrap, whatever it is called: no back panel
+    backs = [j["back_panel"]["of"] for j in jobs if "back_panel" in j]
+    assert backs == ["skirt"]
+    assert [j["back_panel"]["of"] for j in peel.plan(btf, rgb) if "back_panel" in j] == ["skirt", "dress"]
+    # ... and a rig may have none at all, or only the ones it names
+    assert not [j for j in peel.plan(btf, rgb, lines=lines, back_panels="none") if "back_panel" in j]
+    assert [j["back_panel"]["of"] for j in peel.plan(btf, rgb, back_panels="Dress") if "back_panel" in j] == ["dress"]
+    # several things, plural
+    text = peel.alone_prompt("the loincloth and the braided border", ["the tan skirt", "the red sash"], "plain briefs", plural=True)
+    assert "The loincloth and the braided border are whole and complete. Keep" in text
+
+
+def test_gear_under_gear_on_the_same_limb_runs_on_by_rule_not_by_an_edit():
+    assert peel.worn_on("left elbow wrap") == ("arm", "left") and peel.worn_on("right leg armor") == ("leg", "right")
+    assert peel.worn_on("waist wrap") is None and peel.worn_on("arm band") is None      # no limb, or no side
+    H, W = 500, 300
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    face, arm = rect(H, W, 10, 70, 120, 180), rect(H, W, 100, 420, 120, 180)
+    wrap, guard = rect(H, W, 200, 290, 115, 185), rect(H, W, 260, 400, 105, 195)
+    rgb[face] = (228, 170, 140)
+    rgb[arm] = (228, 170, 140)
+    rgb[wrap] = (70, 80, 85)
+    rgb[guard] = (60, 90, 70)
+    btf = [("face", face), ("left upper arm", arm & ~wrap & ~guard), ("left elbow wrap", wrap & ~guard), ("left arm guard", guard)]
+    jobs = peel.plan(btf, rgb)
+    # nobody can know how far a wrap goes on under a bracer, and an edit asked to show it draws it down the forearm
+    assert not [j for j in jobs if j.get("kind") == "garment" and "left elbow wrap" in j["targets"]]
+    assert {"underlap": {"tag": "left elbow wrap", "into": ["left arm guard"], "length": 0.5}} in jobs
+    # a garment of the trunk over it is another matter: that is an edit
+    belt = rect(H, W, 245, 290, 60, 240)
+    rgb2 = rgb.copy()
+    rgb2[belt] = (120, 30, 30)
+    btf2 = [("face", face), ("left upper arm", arm & ~wrap & ~belt), ("left elbow wrap", wrap & ~belt), ("waist wrap", belt)]
+    jobs2 = peel.plan(btf2, rgb2)
+    assert [j for j in jobs2 if j.get("kind") == "garment" and "left elbow wrap" in j["targets"]]
+
+
+def test_a_cut_leaves_no_rim_along_its_edge():
+    H, W = 1200, 1200
+    cloth = rect(H, W, 300, 900, 200, 1000)                       # "tan skirt"
+    panel = rect(H, W, 300, 1000, 500, 700)                       # the front panel, found with the cloth
+    found = cloth | panel | rect(H, W, 896, 902, 200, 1000)       # ... whose mask runs 2 px past the cloth's hem
+    strand = rect(H, W, 100, 104, 100, 600)                       # a thin strand of the part, nowhere near the cut
+    out = labels.cut_away(found | strand, cloth & ~panel)
+    assert out[950, 600] and out[600, 600]                        # the panel, whole
+    assert not out[900, 300] and not out[901, 900]                # the hem's rim, gone
+    assert out[102, 300]                                          # the strand stays
+    assert (labels.cut_away(found, np.zeros((H, W), bool)) == found).all()
+    # a picture too small to tell a rim from a part is cut as it is
+    small = rect(60, 60, 20, 24, 5, 55)
+    assert (labels.cut_away(small | rect(60, 60, 24, 50, 5, 55), rect(60, 60, 24, 50, 5, 55)) == small).all()
+
+
+def test_a_cut_leaves_the_part_what_is_in_its_own_colours():
+    """The prompt for the skirt's cloth also takes a patch of the cream panel
+    lying on it. Cut away with the cloth, the patch would be a hole in the panel."""
+    H, W = 1200, 1200
+    tan, cream, braid = (190, 150, 80), (232, 220, 185), (90, 40, 45)
+    cloth = rect(H, W, 300, 900, 200, 1000)
+    panel = rect(H, W, 300, 1000, 500, 700)
+    patch = rect(H, W, 500, 620, 540, 660)                       # on the panel
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    rgb[cloth] = tan
+    rgb[panel] = cream
+    rgb[rect(H, W, 300, 1000, 490, 500) | rect(H, W, 300, 1000, 700, 710)] = braid
+    loin = cloth | panel | rect(H, W, 300, 1000, 490, 500) | rect(H, W, 300, 1000, 700, 710)   # found with the cloth
+    skirt = (cloth & ~rect(H, W, 300, 1000, 490, 710)) | patch   # the cloth's own prompt, with the patch
+    plain = labels.cut_away(loin, skirt)
+    assert not plain[560, 600]                                   # by the masks alone: a hole in the panel
+    out = labels.cut_away(loin, skirt, rgb)
+    assert out[560, 600] and out[400, 600] and out[950, 600]     # with the picture: the panel is whole
+    assert not out[600, 300] and not out[600, 900]               # and the cloth is still cut away
+    # two things of one colour: colour tells nothing, the masks decide
+    rgb2 = rgb.copy()
+    rgb2[panel] = tan
+    assert not labels.cut_away(loin, skirt, rgb2)[560, 600]
+    items = [_item("loincloth", loin), _item("tan skirt", skirt)]
+    out2, _ = labels.merge_groups(items, {"skirt": ["tan skirt"], "dress": ["loincloth"]}, {"dress": ["tan skirt"]}, rgb=rgb)
+    assert {it["name"]: it for it in out2}["dress"]["mask"][560, 600]
+
+
+def test_a_group_line_takes_each_piece_on_its_own_terms():
+    """dress = loincloth + braided border - tan skirt. The prompt for the
+    cloth takes streaks of the panel with it, and the braids' prompt finds a
+    tassel that is a speck next to the whole dress."""
+    from autosplit_core import masks
+    H, W = 1400, 1400
+    tan, cream, braid_c = (190, 150, 80), (232, 220, 185), (90, 40, 45)
+    cloth = rect(H, W, 300, 900, 200, 1200)
+    panel = rect(H, W, 300, 1000, 500, 800)
+    braids = rect(H, W, 300, 1000, 460, 500) | rect(H, W, 300, 1000, 800, 840)
+    tassel = rect(H, W, 700, 760, 300, 340)                           # on the cloth, apart from the braids
+    streaks = rect(H, W, 400, 800, 560, 580) | rect(H, W, 450, 700, 640, 652) | rect(H, W, 500, 600, 720, 760)
+    speck = rect(H, W, 1200, 1210, 1200, 1210)                        # the loincloth prompt's noise, far off
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    rgb[cloth] = tan
+    rgb[panel] = cream
+    rgb[braids | tassel] = braid_c
+    loin = cloth | panel | rect(H, W, 896, 902, 200, 1200) | speck   # found with the cloth, 2 px past its hem
+    skirt = (cloth & ~panel & ~braids & ~tassel) | streaks            # the cloth's own prompt, with the streaks
+    mask, taken = labels.join_pieces([loin, braids | tassel], [skirt], rgb)
+    assert mask[450, 570] and mask[500, 646] and mask[550, 740]       # the streaks are the panel's: no holes in it
+    assert mask[730, 320]                                             # the tassel: small, and the braids' all the same
+    assert not mask[600, 300] and not mask[600, 1000]                 # the cloth is cut away
+    assert not mask[900, 300] and not mask[1205, 1205]                # ... with the rim along its hem, and the speck
+    assert taken[600, 300] and not taken[450, 570] and not (taken & mask).any()
+    # by the masks alone the streaks go with the cloth
+    assert not labels.join_pieces([loin, braids | tassel], [skirt])[0][450, 570]
+    # a hole filled in the part afterwards does not give back what the cut took:
+    # a patch of cloth with the part all round it stays the skirt's
+    ring = rect(H, W, 300, 500, 300, 500) & ~rect(H, W, 350, 450, 350, 450)
+    m2, t2 = labels.join_pieces([ring | rect(H, W, 350, 450, 350, 450)], [rect(H, W, 350, 450, 350, 450)])
+    filled = masks.clean(m2, island_min_frac=0.0)
+    assert filled[400, 400] and not (filled & ~t2)[400, 400]
+    # with no cut there is nothing taken, and pieces are simply joined
+    m3, t3 = labels.join_pieces([panel, braids])
+    assert (m3 == (panel | braids)).all() and not t3.any()
+    items = [_item("loincloth", loin), _item("braided border", braids | tassel), _item("tan skirt", skirt)]
+    out, _ = labels.merge_groups(items, {"skirt": ["tan skirt"], "dress": ["loincloth", "braided border"]},
+                                 {"dress": ["tan skirt"]}, rgb=rgb)
+    by = {it["name"]: it for it in out}
+    assert by["dress"]["mask"][730, 320] and by["dress"]["cut_mask"][600, 300] and by["skirt"]["cut_mask"] is None
+
+
+def test_fill_merge_closes_the_bite_a_hand_left_in_a_garment():
+    """The edit that shows a skirt whole keeps the arms: the fist hanging in
+    front of the skirt is cut out of the skirt's shape. The skirt runs on
+    behind the fist; a notch between its flaps, with no arm over it, stays."""
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W = 600, 600
+    tan, skin, red, bgc = (190, 150, 80), (228, 170, 140), (120, 30, 30), (90, 90, 90)
+    skirt = rect(H, W, 200, 500, 150, 450)
+    notch = rect(H, W, 440, 500, 280, 320)                            # between the flaps, at the hem
+    fist = rect(H, W, 300, 380, 110, 190)                             # hangs in front of the skirt's side
+    belt = rect(H, W, 200, 260, 150, 450)
+    face = rect(H, W, 20, 100, 260, 340)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    src[skirt & ~notch] = tan
+    src[belt] = red
+    src[fist] = skin
+    src[face] = skin
+    btf = [("face", face), ("skirt", skirt & ~notch & ~belt & ~fist), ("waist wrap", belt), ("right hand", fist)]
+    edit = src.copy()
+    edit[belt] = tan                                                  # the belt is gone, the fist is not
+    shown = skirt & ~notch & ~fist
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [(t, m, src) for t, m in btf])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [("skirt", shown, edit)])
+    Image.fromarray(edit).save(os.path.join(root, "peel.png"))
+    job = {"name": "garment_skirt", "parts": {"skirt": ["skirt"]}, "removes": ["waist wrap"]}
+    plan = [peel.peel_step(job, os.path.join(root, "peel.png"), run, {"skirt": ["skirt"]})]
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, plan, out, log=lambda ln: None)
+    part = _on_canvas({p.tag: p for p in load_pass(out)}["skirt"], H, W)
+    assert part[230, 300, 3] == 255                                   # under the belt, from the edit
+    assert part[340, 170, 3] == 255 and tuple(int(v) for v in part[340, 170, :3]) == tan    # behind the fist: skirt
+    assert part[340, 130, 3] == 0                                     # the fist beside the skirt hides nothing
+    assert part[470, 300, 3] == 0                                     # the notch is the skirt's own shape
+    res = checks.rest_pose(back_to_front(load_pass(out)), src)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0
+
+
+def test_what_hangs_from_a_belt_runs_on_under_it_by_rule_and_a_belt_under_a_pouch_gets_an_edit():
+    H, W = 1000, 800
+    rgb = np.full((H, W, 3), 90, np.uint8)
+    face = rect(H, W, 20, 120, 350, 450)
+    belt = rect(H, W, 400, 480, 150, 650)
+    pouch = rect(H, W, 410, 520, 200, 300)                       # sits on the belt: the belt shows on both sides of it
+    straps = rect(H, W, 480, 800, 330, 370) | rect(H, W, 480, 800, 430, 470)   # hang from the belt
+    for m, c in ((face, (228, 170, 140)), (straps, (90, 40, 45)), (belt, (120, 30, 30)), (pouch, (110, 80, 50))):
+        rgb[m] = c
+    btf = [("face", face), ("harness", straps & ~belt), ("belt", belt & ~pouch), ("pouch", pouch)]
+    jobs = peel.plan(btf, rgb)
+    edits = {t: j for j in jobs if j.get("kind") == "garment" for t in j["targets"]}
+    rules = [j["underlap"] for j in jobs if "underlap" in j]
+    # hardly any of the harness is hidden, and still its ends are: they stop under the belt, by rule
+    assert "harness" not in edits
+    assert {"tag": "harness", "into": ["belt"], "length": 0.5, "strands": True} in rules
+    # the belt goes on under the pouch and out the other side: that takes an edit
+    assert "belt" in edits and edits["belt"]["removes"] == ["pouch"]
+    assert not [r for r in rules if r["tag"] == "belt"]
+
+
+def test_a_strand_runs_on_under_a_part_at_its_own_slant():
+    H, W = 400, 400
+    belt = rect(H, W, 100, 160, 50, 350)
+    strap = np.zeros((H, W), bool)
+    for y in range(160, 330):                                    # comes up to the belt leaning right: 1 px over per 2 down
+        x = 300 - (y - 160) // 2
+        strap[y, x - 12:x + 12] = True
+    allowed = belt.copy()
+    plain = rigfill.underlap(strap, belt, allowed, 2.0)
+    slant = rigfill.underlap(strap, belt, allowed, 2.0, strands=True)
+    assert plain.any() and slant.any() and not (slant & ~belt).any()
+    # under the belt it goes on to the right, where the strap was heading; the plain sweep heads for the belt's middle
+    cx = lambda m: float(np.nonzero(m[110:130])[1].mean())
+    assert cx(slant) > 300 + 8 and cx(plain) < 300
+    # a wide piece keeps the common direction
+    panel = rect(H, W, 160, 300, 100, 260)
+    assert (rigfill.underlap(panel, belt, allowed, 0.3, strands=True) == rigfill.underlap(panel, belt, allowed, 0.3)).all()
+
+
+def test_a_piece_in_a_garments_colours_is_told_from_one_that_is_not():
+    from autosplit_core import extras
+    rng = np.random.default_rng(3)
+    braid = np.clip(rng.normal((90, 40, 45), 5, (4000, 3)), 0, 255).astype(np.uint8)
+    bead = np.clip(rng.normal((30, 140, 150), 5, (600, 3)), 0, 255).astype(np.uint8)
+    cloth = np.clip(rng.normal((190, 150, 80), 5, (9000, 3)), 0, 255).astype(np.uint8)
+    harness = np.concatenate([braid, bead])
+    piece = np.concatenate([bead[:200], braid[:300]])            # a bead and a tassel
+    assert extras.explained(piece, harness) > 0.9 and extras.explained(piece, cloth) < 0.1
+    assert extras.explained(cloth[:500], harness) < 0.1
+    assert extras.explained(piece, harness[:10]) == 0.0          # too little of the part to tell
+
+
+def test_fill_merge_joins_a_missed_piece_to_the_garment_it_is_made_like():
+    import json
+    import tempfile
+    from autosplit_core import fillmerge
+    from autosplit_core.parts import load_pass
+    H, W = 400, 600
+    tan, braid_c, teal, brown, bgc = (190, 150, 80), (90, 40, 45), (30, 140, 150), (90, 60, 30), (90, 90, 90)
+    skirt = rect(H, W, 100, 300, 100, 500)
+    braid, panel, bead = rect(H, W, 100, 250, 280, 310), rect(H, W, 120, 240, 330, 420), rect(H, W, 150, 170, 280, 310)
+    missed = rect(H, W, 250, 264, 285, 305) | rect(H, W, 264, 284, 288, 302)   # the bead and tassel at the braid's end
+    pouch = rect(H, W, 180, 240, 130, 200)
+    src = np.full((H, W, 3), bgc, np.uint8)
+    for m, c in ((skirt, tan), (braid | panel, braid_c), (bead, teal), (rect(H, W, 250, 264, 285, 305), teal),
+                 (rect(H, W, 264, 284, 288, 302), braid_c), (pouch, brown)):
+        src[m] = c
+    harness = braid | panel
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [
+        ("skirt", skirt & ~harness & ~missed & ~pouch, src), ("harness", harness, src)])
+    lines = []
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, [], out, log=lines.append)
+    with open(os.path.join(out, "parts_metadata.json")) as f:
+        meta = json.load(f)
+    # the pouch is a thing of its own; the bead and tassel are the harness's, though they touch the skirt more
+    assert meta["fill"]["extra_parts"] == ["skirt extra 1"] and meta["fill"]["rest_pose"]["differs_px"] == 0
+    parts = {p.tag: _on_canvas(p, H, W) for p in load_pass(out)}
+    assert parts["harness"][257, 295, 3] == 255 and tuple(parts["harness"][257, 295, :3]) == teal
+    assert parts["harness"][275, 295, 3] == 255 and parts["skirt extra 1"][210, 165, 3] == 255
+    assert parts["skirt extra 1"][257, 295, 3] == 0
+    assert any("a piece of 'harness' no label found joins it" in ln for ln in lines)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

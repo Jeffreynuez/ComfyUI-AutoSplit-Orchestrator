@@ -258,7 +258,9 @@ class AutoSplitFillKlein:
                 "retries": ("INT", {"default": 1, "min": 0, "max": 4,
                                     "tooltip": "How often an edit that fails its checks (part redrawn, layer "
                                                "still on, pose moved, part not found) is made again with "
-                                               "the next seed. The best attempt per part is used."}),
+                                               "the next seed; in other words too when a layer stayed on "
+                                               "(the character in nothing but that garment, or the plain "
+                                               "'remove X'). The best attempt per part is used."}),
                 "build_torso": ("BOOLEAN", {"default": True,
                                             "tooltip": "Build the body parts the split has none of from "
                                                        "the base-body edit: a torso (the visible neck and "
@@ -268,6 +270,11 @@ class AutoSplitFillKlein:
             "optional": {
                 "face_report": ("STRING", {"forceInput": True,
                                            "tooltip": "'report' from the facial orchestrator."}),
+                "back_panels": ("STRING", {"default": "auto",
+                                           "tooltip": "Which garments get a back panel behind the body (the "
+                                                      "inside of a skirt or a jacket, seen when it swings): "
+                                                      "auto = every garment that wraps round the body, none, "
+                                                      "or the part names that get one, separated by commas."}),
             },
         }
 
@@ -279,7 +286,7 @@ class AutoSplitFillKlein:
 
     def run(self, image, depth_map, sam3_model, body_report, edit_model, flux3_model, flux3_text_encoder,
             klein_4b, klein_4b_text_encoder, edit_vae, base_layer, edit_seed, steps, megapixels,
-            retries=1, build_torso=True, face_report=None):
+            retries=1, build_torso=True, face_report=None, back_panels="auto"):
         import folder_paths
         from comfy.utils import ProgressBar
         from PIL import Image
@@ -328,7 +335,8 @@ class AutoSplitFillKlein:
                                     "both passes" if len(opaque) > 1 else "its parts"))
         src = _to_rgb(image)
         H, W = src.shape[:2]
-        jobs = peel.plan_runs(runs, src, base_layer=base_layer or peel.BASE_LAYER, build_torso=build_torso)
+        jobs = peel.plan_runs(runs, src, base_layer=base_layer or peel.BASE_LAYER, build_torso=build_torso,
+                              back_panels=back_panels)
         edits = [j for j in jobs if not peel.is_rule(j)]
         rules = [j for j in jobs if peel.is_rule(j)]
         log("body pass: %s" % body_dir)
@@ -355,10 +363,13 @@ class AutoSplitFillKlein:
         plan, thumbs, checked = [], [], []
         for j in edits:
             attempts = []
+            ways, way = peel.variants(j), 0
             for k in range(int(retries) + 1):
                 t = time.time()
                 name = j["name"] if k == 0 else "%s_try%d" % (j["name"], k + 1)
-                small, up = editor.edit(image, j["prompt"], seed=edit_seed + k, steps=n_steps,
+                ja = ways[way]
+                text = ja["prompt"]
+                small, up = editor.edit(image, text, seed=edit_seed + k, steps=n_steps,
                                         megapixels=megapixels)
                 up_rgb = _to_rgb(up)
                 img_path = os.path.join(work, name + "_up.png")
@@ -380,27 +391,35 @@ class AutoSplitFillKlein:
                 except Exception as e:  # a split that fails is an edit that showed nothing
                     log("%-22s the split of this edit failed (%s)" % (name, e))
                     shapes = {}
-                res = peelcheck.check(j, btf, owner, src, up_rgb, shapes, silhouette,
+                res = peelcheck.check(ja, btf, owner, src, up_rgb, shapes, silhouette,
                                       new_parts=j.get("new_parts", {}))
+                res["asked"] = text
                 attempts.append((img_path, run_folder, res))
-                log("%-22s seed %d  %4.0fs  %s" % (name, edit_seed + k, time.time() - t, j["prompt"][:90]))
+                log("%-22s seed %d  %4.0fs  %s" % (name, edit_seed + k, time.time() - t, text[:90]))
                 for line in peelcheck.summary(res):
                     log(line)
                 if settled(attempts):
                     break
                 if k < retries:
-                    log("    -> made again with seed %d" % (edit_seed + k + 1))
+                    # a layer left on: asked for in the job's other words; a part redrawn: in the same
+                    if len(ways) > 1 and peelcheck.left_on(res):
+                        way = 1 - way
+                        log("    -> made again with seed %d, in other words" % (edit_seed + k + 1))
+                    else:
+                        log("    -> made again with seed %d" % (edit_seed + k + 1))
             used = choose_attempts(attempts)
             kept = {t for _, _, parts in used for t in parts}
             for t in j["parts"]:
                 if t not in kept:
                     log("    '%s' is left out of the merge: no attempt showed it" % t)
             for img_path, run_folder, parts in used:
-                plan.append(peel.peel_step(j, img_path, run_folder, parts))
+                res = next(a[2] for a in attempts if a[0] == img_path)
+                plan.append(peel.peel_step(j, img_path, run_folder, parts,
+                                           kept=peelcheck.kept_layers(res, parts)))
             thumbs.append(np.asarray(Image.open((used[0] if used else attempts[0])[0]).convert("RGB")))
             checked.append({"job": j["name"], "attempts": [
                 {"image": os.path.basename(a[0]), "pose": a[2]["pose"], "score": round(a[2]["score"], 3),
-                 "problems": a[2]["problems"]} for a in attempts],
+                 "problems": a[2]["problems"], "asked": a[2].get("asked")} for a in attempts],
                 "used": {t: os.path.basename(i) for i, _, parts in used for t in parts}})
             pbar.update(1)
         plan += rules

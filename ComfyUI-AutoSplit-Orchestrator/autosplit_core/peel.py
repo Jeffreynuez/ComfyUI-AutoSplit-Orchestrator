@@ -131,7 +131,14 @@ ALSO_CALLED = (
 )
 # how far a part continues under the part it joins, as a share of its own
 # thickness (read off the Salena FA rig; see autosplit_core/rigfill.py)
-UNDERLAP = {"leg": 0.6, "arm": 0.35, "neck": 0.5}
+UNDERLAP = {"leg": 0.6, "arm": 0.35, "neck": 0.5, "gear": 0.5, "hung": 0.5}
+# a garment gets an edit of its own when the parts in front hide at least
+# `min_hidden` of it (plan), or lie across it for this share of the picture's
+# height (a belt over the straps of a harness)
+MIN_ACROSS = 0.05
+# a garment this much covered is asked for by itself on the base body first
+# (alone_prompt); less covered ones only when the plain instruction failed
+ALONE_FROM = 0.3
 # how far a limb runs on under the trunk from the nearest point of the line
 # where the base-body edit shows them meet (rigfill.root_run), as a share of
 # its thickness. Read off both rigs: from the crotch, Salena's thighs go up
@@ -371,6 +378,20 @@ def shell_text(tags):
             % (who, ", and ".join(how)))
 
 
+def line_pieces(line):
+    """What a group line joins: 'dress = loincloth + braided border - tan
+    skirt' -> ['loincloth', 'braided border'] (not what it cuts away). [] for
+    a plain label."""
+    if not line or "=" not in line:
+        return []
+    toks = re.split(r"\s+([+-])\s+", line.split("=", 1)[1].strip())
+    out = [toks[0].strip()] if toks and toks[0].strip() else []
+    for op, name in zip(toks[1::2], toks[2::2]):
+        if op == "+" and name.strip():
+            out.append(name.strip())
+    return out
+
+
 def join_names(names):
     """Merge left/right pairs into a plural and join with commas + 'and'."""
     names = list(dict.fromkeys(names))
@@ -441,18 +462,27 @@ def skin_like(rgb_pixels, tones, max_de=18.0, min_chroma=0.5):
     return (best < max_de) & (np.hypot(lab[:, 1] - 128.0, lab[:, 2] - 128.0) >= floor)
 
 
-def coverers(btf, owner, vis, i, expand=0.25, touch_frac=0.02, min_px=300):
-    """Parts drawn in front of part i that cover where it could continue and
-    touch what is visible of it."""
+def cover_zone(btf, owner, vis, i, expand=0.25, touch_frac=0.02):
+    """(zone, r): where parts drawn in front of part i cover what it could
+    continue into, within r px of what is visible of it (None, r when there
+    is no such place)."""
     name, m = btf[i]
     region, _ = ownership.hidden_candidates(btf, name, expand=expand, owner=owner)
     own = vis[name]
-    if not own.any() or not region.any():
-        return {}
-    b = ownership.bbox(m)
+    b = ownership.bbox(m) if m.any() else (0, 0, 0, 0)
     r = max(9, int(touch_frac * np.hypot(b[2] - b[0], b[3] - b[1])))
+    if not own.any() or not region.any():
+        return None, r
     near = cv2.dilate(own.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))).astype(bool)
-    zone = region & near
+    return region & near, r
+
+
+def coverers(btf, owner, vis, i, expand=0.25, touch_frac=0.02, min_px=300):
+    """Parts drawn in front of part i that cover where it could continue and
+    touch what is visible of it."""
+    zone, _ = cover_zone(btf, owner, vis, i, expand, touch_frac)
+    if zone is None:
+        return {}
     out = {}
     for k in np.unique(owner[zone]):
         if k > i:
@@ -496,6 +526,22 @@ def garment_prompt(target, front, limbs, arms_off, plural=False):
         target, "are" if plural else "is")) + KEEP
 
 
+def alone_prompt(target, others, wears, plural=False):
+    """The instruction that shows a garment by itself on the base body: the
+    base-body edit with that garment kept on. An edit model asked to take
+    three things off a skirt takes off two; asked for the character in
+    nothing but the skirt it draws the skirt whole (FLUX 3 Klein, Jorra).
+
+    target  'the tan skirt';  others: everything else the character wears,
+    described;  wears: the base layer (see BASE_LAYER)"""
+    return ("Edit this 2D character illustration. Remove %s, so that the character wears only %s over"
+            " the character's plain base body, with %s. %s %s whole and complete%s. Keep exactly the same pose,"
+            " position, size, proportions, body build, face, hair, skin tone, art style and"
+            " brushwork, and the same plain background."
+            % (join_names(others), target, wears, target[0].upper() + target[1:],
+               "are" if plural else "is", "" if plural else ", in one piece"))
+
+
 def _side(tag):
     """'left' or 'right' when the label names a side, else None."""
     return next((w for w in _words(tag) if w in ("left", "right")), None)
@@ -507,7 +553,7 @@ def _unsided(tag):
 
 
 def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_peels=True,
-         build_torso=True, lines=None, build_limbs=None):
+         build_torso=True, lines=None, build_limbs=None, back_panels="auto"):
     """Peel jobs for a split.
 
     btf     [(tag, mask)] back to front, full-picture masks
@@ -518,6 +564,11 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
     build_limbs  when a bare limb has no middle piece in the split (a forearm
             under a bracer), build it from the base-body edit (default: as
             build_torso)
+    back_panels  which garments get a back panel behind the body: "auto"
+            (every one that wraps round it: a skirt, a jacket), "none", or
+            the names of the parts that do, one per line or comma. A rig has
+            one where the garment's inside shows or would show when it
+            swings; a short skirt often has none.
     lines   {tag: group line} for parts the split joined from several labels
             ("waist wrap = red sash + belt"): an edit is split with the same
             line, so the part comes back under its own name whatever prompts
@@ -579,6 +630,10 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                 if np.nonzero(vis[n])[0].mean() > chin:
                     clothes.append(n)
     bare = [n for n in bare if any(cats[c] == "garment" for c in cov[n])]
+    # the base layer in the outfit's accent colour, as a rigger paints it
+    worn = [rgb[vis[c]] for c in clothes if vis[c].any()]
+    accent = accent_colour(np.concatenate(worn)) if worn and "{colour}" in (base_layer or BASE_LAYER) else None
+    wears = base_layer_text(base_layer, accent)
     new_parts = {}
     if bare and clothes:
         # the hand or the foot of a bare limb goes with it: its wrist or ankle
@@ -648,10 +703,6 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                 ends = [m for m in names if limb_word(m) == end and sd and sd[0] in _words(m)]
                 if ends:
                     exclude[n] = ends
-        # the base layer in the outfit's accent colour, as a rigger paints it
-        worn = [rgb[vis[c]] for c in clothes if vis[c].any()]
-        accent = accent_colour(np.concatenate(worn)) if worn and "{colour}" in (base_layer or BASE_LAYER) else None
-        wears = base_layer_text(base_layer, accent)
         jobs.append({
             "name": "base_body", "kind": "base body", "exclude": exclude, "base_layer": wears,
             "prompt": ("Edit this 2D character illustration. Remove %s, so that the character's"
@@ -670,10 +721,56 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
         })
 
     # 2. garments covered by other parts
+    def named(n, ref=None):
+        """How a garment edit names a part: one made of several labels by
+        what its group line joins, in the words the split found them under
+        ("the loincloth", "the braided border": 'the dark red dress' names
+        nothing in the picture); any other by colour and label."""
+        ps = line_pieces(lines.get(n))
+        if ps:
+            return ["the " + q for q in ps]
+        return [desc[n] if ref is None else shade_apart(desc[n], desc[ref], light[n], light[ref])]
+
+    def cut_across(n):
+        """A part in front lies across it for a good stretch: by its area
+        hardly any of it is hidden, and still something of it is missing.
+        Returns None, "ends" (it stops under that part: the straps of a
+        harness under the belt they hang from) or "through" (it shows on
+        both sides of that part: a belt under a pouch)."""
+        zone, r = cover_zone(btf, owner, vis, names.index(n))
+        if zone is None or zone.sum() / float(r) < MIN_ACROSS * rgb.shape[0]:
+            return None
+        pts = cv2.findNonZero(vis[n].astype(np.uint8))
+        hull = np.zeros(zone.shape, np.uint8)
+        cv2.fillConvexPoly(hull, cv2.convexHull(pts), 1)
+        return "through" if (zone & hull.astype(bool)).sum() >= 0.5 * zone.sum() else "ends"
+
+    limb_rules = []
     if garment_peels:
         specs = []
         for n in names:
-            if cats[n] != "garment" or hidden.get(n, 0) < min_hidden:
+            if cats[n] != "garment" or not cov.get(n):
+                continue
+            across = None if hidden.get(n, 0) >= min_hidden else cut_across(n)
+            if hidden.get(n, 0) < min_hidden and across is None:
+                continue
+            if across == "ends":
+                # what hangs from a belt runs on under it and stops there: a
+                # rule draws that (an edit asked to show it invents a second
+                # belt for it to hang from)
+                into = [c for c in cov[n] if cats[c] == "garment"]
+                if into:
+                    limb_rules.append({"underlap": {"tag": n, "into": into, "length": UNDERLAP["hung"],
+                                                    "strands": True}})
+                continue
+            # gear on a limb that runs in under other gear on the same limb
+            # (an elbow wrap under a bracer) ends a little way in: nobody can
+            # know how far, and an edit asked to show it draws a wrap down
+            # the whole forearm
+            on = worn_on(n)
+            under = [c for c in cov[n] if cats[c] == "garment" and on and worn_on(c) == on]
+            if under and sum(cov[n][c] for c in under) >= 0.6 * sum(cov[n].values()):
+                limb_rules.append({"underlap": {"tag": n, "into": under, "length": UNDERLAP["gear"]}})
                 continue
             upper = _has(n, UPPER_WORDS)
             front = [c for c in cov[n] if cats[c] != "facial"
@@ -682,8 +779,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             if not front:
                 continue
             limbs = [c for c in front if cats[c] == "body" and limb_word(c)]
-            cloth = [shade_apart(desc[c], desc[n], light[c], light[n])
-                     for c in front if c not in limbs and cats[c] in ("garment", "hair")]
+            cloth = [q for c in front if c not in limbs and cats[c] in ("garment", "hair") for q in named(c, n)]
             if not cloth and not limbs:
                 # covered only by parts an instruction cannot name (a torso,
                 # a face: usually a label that found the wrong thing)
@@ -708,14 +804,33 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
         for sp in specs:
             n = sp["tags"][0]
             pair = len(sp["tags"]) > 1
-            target = join_names([desc[t] for t in sp["tags"]])
+            said = [q for t in sp["tags"] for q in named(t)]
+            target = join_names(said)
             word = re.sub(r"\W+", "_", (("both " + _unsided(n)) if pair else n).strip().lower())
+            many = pair or len(said) > 1
+            first = {"prompt": garment_prompt(target, sp["cloth"], sp["limbs"], sp["arms_off"], plural=many),
+                     "removes": sp["front"]}
+            # the other way to ask: the character in nothing but this garment
+            # (everything else she wears goes, so that is what it removes)
+            rest = [c for c in dict.fromkeys(clothes + sp["front"])
+                    if cats[c] == "garment" and c not in sp["tags"]]
+            again = {"prompt": alone_prompt(target, [desc[c] for c in rest], wears, plural=many),
+                     "removes": rest} if rest else None
+            if again and not sp["arms_off"] and (
+                    max(hidden.get(t, 0) for t in sp["tags"]) >= ALONE_FROM
+                    or len([c for c in sp["front"] if cats[c] == "garment"]) >= 3):
+                # much of it is covered, or by many things: that way first
+                first, again = again, first
             jobs.append({
                 "name": "garment_" + word, "kind": "garment",
-                "prompt": garment_prompt(target, sp["cloth"], sp["limbs"], sp["arms_off"], plural=pair),
+                "prompt": first["prompt"], "retry": again,
                 "hard": any(limb_word(c) in BIG_LIMB_WORDS for c in sp["limbs"]),
                 "sam_labels": ask(sp["sam"]), "parts": sp["parts"],
-                "targets": sp["tags"], "removes": sp["front"],
+                "targets": sp["tags"], "removes": first["removes"],
+                # a piece of the garment no label found (the bead at the end
+                # of a strap) is its own where the edit shows the garment
+                # whole and left that piece as the picture has it
+                "claim_unowned": True,
             })
 
     # 3. head under hair
@@ -759,12 +874,31 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
         # when the merge could not build it)
         names = names + list(new_parts)
         cats = dict(cats, **{t: v["category"] for t, v in new_parts.items()})
-    jobs += rig_rules(names, cats, heads)
+    jobs += limb_rules + rig_rules(names, cats, heads, lines, back_panels)
     return jobs
 
 
-def rig_rules(names, cats, heads=()):
-    """Underlap and back-panel steps (tools/peel_merge.py plan format)."""
+def worn_on(tag):
+    """('arm', 'left') for gear a label places on a limb ('left elbow wrap',
+    'left arm guard'); None when it names no limb or no side."""
+    side = _side(tag)
+    limb = next((SHELL_LIMB[w] for w in _words(tag) if w in SHELL_LIMB), None)
+    return (limb, side) if limb and side else None
+
+
+def rig_rules(names, cats, heads=(), lines=None, back_panels="auto"):
+    """Underlap and back-panel steps (tools/peel_merge.py plan format).
+    `lines`: {tag: group line}; `back_panels`: see plan."""
+    lines = lines or {}
+    wanted = (back_panels or "none").strip().lower()
+    listed = [t.strip() for t in re.split(r"[,\n]", wanted) if t.strip()] if wanted not in ("auto", "none") else []
+
+    def wraps(n):
+        # a part made of several labels is what those labels say it is: a
+        # "dress" that is a loincloth and a braided border hangs in front of
+        # the body and has no back
+        ps = line_pieces(lines.get(n))
+        return any(_has(q, WRAP_WORDS) for q in ps) if ps else _has(n, WRAP_WORDS)
     torso = [n for n in names if cats.get(n) == "body" and _has(n, TORSO_WORDS)]
     upper = [n for n in names if cats.get(n) == "garment" and _has(n, UPPER_WORDS)]
     out = []
@@ -786,7 +920,9 @@ def rig_rules(names, cats, heads=()):
         if heads and cats.get(n) == "body" and "neck" in _words(n) and n not in torso:
             out.append({"underlap": {"tag": n, "into": list(heads), "length": UNDERLAP["neck"], "round": True}})
     for n in names:
-        if cats.get(n) == "garment" and _has(n, WRAP_WORDS) and "back" not in _words(n):
+        if cats.get(n) != "garment" or "back" in _words(n) or wanted == "none":
+            continue
+        if (n.lower() in listed) if listed else wraps(n):
             out.append({"back_panel": {"of": n, "tag": readable(n) + " back"}})
     return out
 
@@ -800,14 +936,28 @@ def is_rule(job):
     return any(k in job for k in RULE_KEYS)
 
 
-def peel_step(job, image, run, parts=None):
+def variants(job):
+    """The ways a job can be asked for: [the job itself, the job in its other
+    words] ("retry": another instruction with its own list of what it
+    removes), or just [the job]. An edit that left a layer on is made again
+    in the other words: an edit model does that again with another seed more
+    often than with another instruction. One that redrew the part is made
+    again in the same words with the next seed."""
+    return [job, dict(job, **job["retry"])] if job.get("retry") else [job]
+
+
+def peel_step(job, image, run, parts=None, kept=None):
     """The merge step (autosplit_core.fillmerge plan format) for a peel job
     whose edited picture is `image` and whose split is the folder `run`.
     `parts` ({tag: [labels]}) replaces the job's own when the edit was
     checked (autosplit_core.peelcheck): only the targets that passed, with
-    the labels their shapes were found under."""
+    the labels their shapes were found under. `kept` ({tag: [parts]}): the
+    parts the edit was asked to remove and left on over that target; the
+    merge takes nothing from under them."""
     step = {"image": image, "run": run, "parts": job["parts"] if parts is None else parts,
             "job": job["name"]}
+    if kept:
+        step["kept"] = {t: list(v) for t, v in kept.items() if t in step["parts"] and v}
     for k in STEP_KEYS:
         if job.get(k):
             step[k] = job[k]
@@ -817,7 +967,7 @@ def peel_step(job, image, run, parts=None):
     return step
 
 
-def plan_runs(runs, rgb, base_layer=BASE_LAYER, build_torso=True):
+def plan_runs(runs, rgb, base_layer=BASE_LAYER, build_torso=True, back_panels="auto"):
     """plan() for split folders: [body pass, facial pass] and the picture."""
     from .parts import back_to_front, load_pass
     H, W = rgb.shape[:2]
@@ -830,4 +980,4 @@ def plan_runs(runs, rgb, base_layer=BASE_LAYER, build_torso=True):
                                 [g["label"] for g in p.meta["group"] if g.get("cut")])
              for p in parts if p.meta.get("group")}
     return plan(btf, rgb, facial={p.tag for p in parts if p.facial}, base_layer=base_layer,
-                build_torso=build_torso, lines=lines)
+                build_torso=build_torso, lines=lines, back_panels=back_panels)

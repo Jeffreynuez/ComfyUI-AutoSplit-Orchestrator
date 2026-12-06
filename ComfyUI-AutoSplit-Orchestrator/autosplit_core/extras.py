@@ -63,6 +63,31 @@ def find(owner, free, takers, min_px, reach=3):
     return out
 
 
+def explained(piece_rgb, part_rgb, present=0.002):
+    """Share of a piece's pixels in colours the part has (each at least
+    `present` of the part's pixels): a bead and a tassel at the end of a
+    strap are made of what the rest of the harness is made of, a pouch on a
+    skirt is not. Colours are compared in coarse Lab bins. 0..1."""
+    if cv2 is None or len(piece_rgb) == 0 or len(part_rgb) < 50:
+        return 0.0
+    return float((colour_hist(part_rgb)[colour_bins(piece_rgb)] >= present).mean())
+
+
+N_BINS = 8 * 484
+
+
+def colour_bins(rgb_pixels):
+    """A coarse Lab bin per pixel (8 of lightness, 22 x 22 of colour)."""
+    lab = cv2.cvtColor(np.asarray(rgb_pixels).reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.int32)
+    return (lab[:, 0] // 32) * 484 + (lab[:, 1] // 12) * 22 + lab[:, 2] // 12
+
+
+def colour_hist(rgb_pixels):
+    """Share of the pixels in each bin of colour_bins."""
+    hist = np.bincount(colour_bins(rgb_pixels), minlength=N_BINS).astype(np.float64)
+    return hist / max(1.0, hist.sum())
+
+
 def depth_votes(piece, owner, near, band=8, min_share=0.1, decide=0.25):
     """Which neighbours the piece is in front of and behind, read off the
     depth map where they meet.

@@ -40,6 +40,12 @@ layer, not the part): it is left out of the merge. An edit is worth making
 again when a target fails or was redrawn, its front layer is still there, or
 the pose moved. Of the attempts the best is kept for each part.
 
+An edit often takes off some of the layers it was asked to and leaves one on
+(the belt and the pouch go, the braided harness over the skirt stays). Each
+removed part is therefore looked at by itself: one that still covers the
+target unchanged is named in the target's `kept`, and the merge takes nothing
+from under it (what the edit shows there is that part, not the target).
+
 numpy + OpenCV.
 """
 import numpy as np
@@ -54,10 +60,11 @@ from . import ownership, peel
 MIN_RECALL = 0.6       # below: not this part
 MAX_SPILL = 0.5        # above: not this part's shape
 POS_MAX_SPILL = 0.35   # a shape found by position has to fit better than one found by label
-MIN_FIDELITY = 0.6     # below: the edit redrew the part
+MIN_FIDELITY = 0.75    # below: the edit redrew the part (a skirt that lost its fur hem keeps 64%)
 MIN_REMOVED = 0.3      # below: the front layer is still there
 SHOWS_UNDER = 0.15     # a shape covering this much of what was hidden shows something under the layer
 MIN_POSE = 0.6         # below: the rest of the picture moved
+KEPT_SHARE = 0.1       # a removed part hiding this share of a target's zone is judged by itself
 SAME_DE = 15.0         # Lab distance up to which a pixel counts as unchanged
 GONE_DE = 20.0         # ... and from which it counts as changed
 
@@ -191,6 +198,16 @@ def check(job, btf, owner, src_rgb, edit_rgb, peeled, silhouette, new_parts=()):
             if best is not None:
                 m, used, by = best[2], [best[1]], "position"
         rec = dict(m, labels=used, by=by)
+        # the removed parts one by one: which of them the edit left on
+        kept = []
+        if not new and zone.any():
+            for t in gone:
+                if t not in idx:
+                    continue
+                zk = zone & (owner == idx[t])
+                if zk.sum() >= max(200, KEPT_SHARE * zone.sum()) and float((de[zk] > GONE_DE).mean()) < MIN_REMOVED:
+                    kept.append(t)
+        rec["kept"] = sorted(kept, key=lambda t: idx[t])
         # the layer was not taken off, yet the shape runs on under it: what
         # the edit shows there is the layer itself, and merging it would
         # paint the front part into the part behind
@@ -213,6 +230,8 @@ def check(job, btf, owner, src_rgb, edit_rgb, peeled, silhouette, new_parts=()):
                 why.append("redrawn (%.0f%% of its visible pixels kept)" % (100 * m["fidelity"]))
             if m["removed"] is not None and m["removed"] < MIN_REMOVED:
                 why.append("the layer in front is still there (%.0f%% of it changed)" % (100 * m["removed"]))
+            elif rec["kept"]:
+                why.append("still there: %s" % ", ".join("'%s'" % t for t in rec["kept"]))
             rec["ok"], rec["redo"], rec["why"] = True, bool(why), "; ".join(why)
             if why:
                 problems.append("'%s': %s" % (tag, rec["why"]))
@@ -241,6 +260,25 @@ def accepted_parts(result):
     """{tag: [labels]} for the targets that can be merged, with the labels
     their shapes were found under (which may differ from the job's)."""
     return {t: r["labels"] for t, r in result["targets"].items() if r["ok"]}
+
+
+def left_on(result):
+    """True when the edit did not take off what it was asked to (a layer
+    still there over some target, or a target it did not show at all): worth
+    asking again in other words, not just with another seed."""
+    for r in result["targets"].values():
+        if not r.get("px") or r.get("kept"):
+            return True
+        if r.get("removed") is not None and r["removed"] < MIN_REMOVED:
+            return True
+    return False
+
+
+def kept_layers(result, tags=None):
+    """{tag: [removed parts the edit left on over it]} for the targets that
+    can be merged (only those in `tags`, when given) and have any."""
+    return {t: list(r["kept"]) for t, r in result["targets"].items()
+            if r["ok"] and r.get("kept") and (tags is None or t in tags)}
 
 
 def summary(result):
