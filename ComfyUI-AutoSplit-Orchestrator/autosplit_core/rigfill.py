@@ -81,11 +81,49 @@ def open_disc(mask, r):
         return mask.copy()
     pad = int(r) + 2
     m = np.pad(mask, pad).astype(np.uint8)
-    inner = cv2.distanceTransform(m, cv2.DIST_L2, 5) > r
+    # (exact distances: the 5x5 approximation turns a big ball into a polygon)
+    inner = cv2.distanceTransform(m, cv2.DIST_L2, cv2.DIST_MASK_PRECISE) > r
     if not inner.any():
         return np.zeros_like(mask)
-    out = cv2.distanceTransform((~inner).astype(np.uint8), cv2.DIST_L2, 5) <= r
+    out = cv2.distanceTransform((~inner).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE) <= r
     return out[pad:-pad, pad:-pad]
+
+
+def close_disc(mask, r):
+    """Closing by a disc of radius r (what a ball of that size cannot get into
+    from outside is filled); see open_disc."""
+    if r < 1 or not mask.any():
+        return mask.copy()
+    pad = 2 * int(r) + 4                      # room for the ball to roll round the outside
+    m = np.pad(mask, pad)
+    return ~open_disc(~m, r)[pad:-pad, pad:-pad]
+
+
+def smooth_shape(mask, sigma):
+    """The shape with its outline evened out: what is left of it after a blur
+    of `sigma` px. A straight edge stays where it is, a wobble or a step of
+    about that size is levelled, a corner is rounded."""
+    if sigma < 0.7 or not mask.any():
+        return mask.copy()
+    pad = int(3 * sigma) + 2
+    m = np.pad(mask, pad).astype(np.float32)
+    return (cv2.GaussianBlur(m, (0, 0), float(sigma)) > 0.5)[pad:-pad, pad:-pad]
+
+
+def shade_tone(rgb_pixels, lo=15, hi=40):
+    """The tone a part has where it is in shade: the median colour of its
+    pixels between the `lo`th and `hi`th percentile of lightness (darker than
+    its lit side, lighter than its outlines). Jeffrey paints what is out of
+    sight in about this tone. Returns RGB uint8 (3,), or None."""
+    if rgb_pixels is None or len(rgb_pixels) < 50:
+        return None
+    lab = cv2.cvtColor(np.asarray(rgb_pixels).reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3)
+    a, b = np.percentile(lab[:, 0], [lo, hi])
+    pick = lab[(lab[:, 0] >= a) & (lab[:, 0] <= b)]
+    if len(pick) < 10:
+        return None
+    med = np.median(pick, axis=0).astype(np.uint8).reshape(1, 1, 3)
+    return cv2.cvtColor(med, cv2.COLOR_LAB2RGB).reshape(3)
 
 
 def underlap(child, parent, allowed, length_frac, touch_px=4, step=3, round_end=False):

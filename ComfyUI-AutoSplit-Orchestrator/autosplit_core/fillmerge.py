@@ -131,6 +131,12 @@ CLAIM_DE = 20.0
 CLAIM_SHARE = 0.25     # a region is the part's when this share of it fits
 ISLAND_GAP = 12        # hidden islands this close are one, for a part joined from several shapes (px on a 3200 px picture)
 CLAIM_GRAIN = 13       # ... over areas at least this wide (px on a 3200 px picture; 0 = pixel by pixel)
+ROOT_FADE = 60           # what a limb has under the trunk turns into its shade tone over this distance (px at 3200)
+EDGE_SMOOTH = 12         # a body part's out-of-sight outline is smoothed by a ball of this radius (px at 3200)
+LIMB_BITE = 0.9          # ... a limb's has no bite a ball of this share of its thickness cannot enter
+LIMB_EVEN = 0.07         # ... and no wobble: it is evened out over this share of its thickness
+SEAM_SMOOTH = 14         # the line two body parts are cut along is evened out over this distance (px at 3200)
+TRACE = None             # a list here collects (tag, source, mask) of what the rules paint (for debugging)
 ROOT_MIN_HIDDEN = 0.4    # a limb's end under the trunk is painted when this share of it is out of sight
 ROOT_END = (0.45, 0.62)  # the round end of a limb under the trunk: (how far in from the limb's end its centre
                          # sits, its radius), in limb thicknesses
@@ -469,6 +475,32 @@ def unmix(c, p, at_least=None):
         a = np.clip(np.ceil(np.maximum(need, at_least) * 255 - 1e-4), 0, 255)
     k = p + (c - p) * (255.0 / np.maximum(a, 1))[:, None]
     return np.clip(np.round(k), 0, 255).astype(np.uint8), a.astype(np.uint8)
+
+
+def even_seam(owner, ia, ib, zone, r, rounds=2):
+    """Even out the line between two parts in an owner map (in place): within
+    `r` px of `zone` (where the line was moved), each pixel of the two goes
+    to the one that has most of the disc of radius `r` around it. A straight
+    line stays where it is; teeth and steps of about that size are levelled.
+    Returns the number of pixels that changed hands."""
+    if r < 2 or not zone.any():
+        return 0
+    H, W = owner.shape
+    x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(zone), 0.0, (H, W), min_px=3 * r)
+    c = (slice(y0, y1), slice(x0, x1))
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    near = cv2.dilate(zone[c].astype(np.uint8), disc).astype(bool)
+    k = disc.astype(np.float32)
+    n = 0
+    for _ in range(rounds):
+        a, b = owner[c] == ia, owner[c] == ib
+        na = cv2.filter2D(a.astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT)
+        nb = cv2.filter2D(b.astype(np.float32), -1, k, borderType=cv2.BORDER_CONSTANT)
+        to_b, to_a = near & a & (nb > na), near & b & (na > nb)
+        owner[c][to_b] = ib
+        owner[c][to_a] = ia
+        n += int(to_b.sum() + to_a.sum())
+    return n
 
 
 def _new_rec(H, W):
@@ -838,6 +870,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             kf = 2 * px(25, 5) + 1
             far_ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kf, kf))
             moved = []
+            seams = {}       # (part, part) -> where the line between them was moved
             for t in core:
                 mine = owner == names_idx[t]
                 if not mine.any():
@@ -858,16 +891,52 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                         give &= ~(core[t] | ends.get(t, False))
                     if give.sum() < least:
                         continue
+                    cand = give.copy()
                     ok = np.zeros((H, W), bool)
                     ok[give] = peel.skin_like(src_rgb[give], tones)
+                    # (by the look of the skin around a pixel, not of the pixel
+                    # alone: the grain of a painted shadow would be picked apart
+                    # speck by speck)
+                    x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(give), 0.0, (H, W), min_px=kg)
+                    c = (slice(y0, y1), slice(x0, x1))
+                    share = (cv2.blur(ok[c].astype(np.float32), (kg, kg))
+                             / np.maximum(cv2.blur(give[c].astype(np.float32), (kg, kg)), 1e-6))
+                    ok[c] = give[c] & (share > 0.5)
                     give &= ok
                     # over an area, or well away from this part's own shape (a
                     # sliver along the shoulder line): not the line where the
                     # two shapes meet
                     give = cv2.morphologyEx(give.astype(np.uint8), cv2.MORPH_OPEN, ker).astype(bool) | (give & ~by_t)
                     if give.sum() >= least:
+                        # a patch left behind in the middle of what moved (the
+                        # shadow the hair casts on a shoulder is skin too, by
+                        # another colour) goes with it: small beside what
+                        # moved, touching it, and off this part's own shape
+                        left = cand & ~give
+                        n_, lab_, st_, _ = cv2.connectedComponentsWithStats(left.astype(np.uint8), connectivity=8)
+                        beside = cv2.dilate(give.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+                        most = 0.15 * give.sum()
+                        for i_ in np.unique(lab_[beside & left]):
+                            if i_ and st_[i_, cv2.CC_STAT_AREA] <= most:
+                                bx, by_, bw, bh = st_[i_, :4]
+                                cc = (slice(by_, by_ + bh), slice(bx, bx + bw))
+                                blob = lab_[cc] == i_
+                                if (blob & ~by_t[cc]).sum() >= 0.5 * blob.sum():
+                                    give[cc] |= blob
                         owner[give] = names_idx[u]
                         moved.append("%d px '%s' -> '%s'" % (int(give.sum()), t, u))
+                        key = tuple(sorted((t, u)))
+                        seams[key] = seams.get(key, False) | give
+            # Where the line between two parts was moved it now follows the
+            # split's edge here and the edit's there, in steps (a shoulder
+            # under two straps: the skin between them is cut three times).
+            # Beside it each pixel goes to the part that has most of its
+            # surroundings. Both sides show the picture's own pixels, so the
+            # line is ours to draw, and a rigger draws it in one stroke.
+            rs = px(SEAM_SMOOTH, 3)
+            evened = sum(even_seam(owner, names_idx[t], names_idx[u], zone, rs) for (t, u), zone in seams.items())
+            if evened:
+                moved.append("%d px to even out the lines between them" % evened)
             for t in core:
                 body_core[t] = core[t]
                 body_whole[t] = core[t] | ends.get(t, False)
@@ -1506,22 +1575,35 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         rec.setdefault("colour", []).append("inpaint")
         paint.pop(tag, None)
 
-    def lay_stub(tag, stub, into, source, soften=0):
+    def lay_stub(tag, stub, into, source, soften=0, fade=0):
         """A rule's continuation of a part, in the colours of its nearest own
         pixels. `soften` (px): blend them over that distance, for a wide
-        stub (copied straight out from an edge they come in flat facets)."""
+        stub (copied straight out from an edge they come in flat facets).
+        `fade` (px): over that distance from the part the colours turn into
+        the part's tone in shade, which is how the rigger paints what is out
+        of sight (a thigh's top under the briefs, the far arm's inner half)."""
         child, rgb = part_paint(tag)
         ks = px(21, 5) | 1
         cols = rigfill.nearest_colours(rgb, child, stub, inset=max(6, ks // 2 + 1), smooth=ks)
-        if soften:
-            x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(stub), 0.0, (H, W), min_px=3 * soften)
+        if soften or fade:
+            x0, y0, x1, y1 = ownership.expand_box(ownership.bbox(stub), 0.0, (H, W),
+                                                  min_px=3 * max(soften, 2))
             c_ = (slice(y0, y1), slice(x0, x1))
             m = stub[c_]
+        if soften:
             acc_ = np.zeros(m.shape + (3,), np.float32)
             acc_[m] = cols
             wt = cv2.GaussianBlur(m.astype(np.float32), (0, 0), soften)
             acc_ = cv2.GaussianBlur(acc_, (0, 0), soften)
             cols = np.clip(acc_[m] / np.maximum(wt[m], 1e-3)[:, None], 0, 255).astype(np.uint8)
+        tone = rigfill.shade_tone(rgb[child]) if fade else None
+        if tone is not None:
+            far = cv2.distanceTransform((~child[c_]).astype(np.uint8), cv2.DIST_L2, 5)[m]
+            t = np.clip(far / float(fade), 0.0, 1.0)[:, None]
+            t = t * t * (3 - 2 * t)                          # eased at both ends
+            cols = np.clip((1 - t) * cols + t * tone[None, :].astype(np.float32), 0, 255).astype(np.uint8)
+        if TRACE is not None:
+            TRACE.append((tag, source, stub.copy()))
         rec = added.setdefault(tag, _new_rec(H, W))
         rec["mask"] |= stub
         rec["rgb"][stub] = cols
@@ -1530,6 +1612,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         rec.setdefault("colour", []).append("nearest")
         paint.pop(tag, None)
 
+    held = {}        # limb -> (its underlap, the parts it runs under)
     for step in plan:
         if "underlap" not in step:
             continue
@@ -1553,6 +1636,9 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                                 round_end=bool(u.get("round")))
         if stub.sum() < 50:
             continue
+        if tag in caps:
+            held[tag] = (stub, into)       # laid with what it has under the trunk, below
+            continue
         lay_stub(tag, stub, into, "underlap")
 
     # a limb's round end under the trunk, where the base-body edit showed the joint
@@ -1569,10 +1655,24 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
         if not want.any():
             continue
         if stub.sum() >= max(50, ROOT_MIN_HIDDEN * want.sum()):
-            lay_stub(tag, stub, [trunk_tag], "root", soften=px(16, 3))
+            into = [trunk_tag]
+            if tag in held:
+                # with what it has under a garment on the trunk: one shape and
+                # one coat of paint, not two patches side by side
+                more, into_ = held.pop(tag)
+                stub = stub | (more & ~child)
+                into += [t for t in into_ if t not in into]
+            # no spur on it: what a ball of a fifth of the limb's thickness
+            # cannot reach from inside comes off
+            both = child | stub
+            stub &= rigfill.open_disc(both, 0.2 * rigfill.thickness(both))
+            if stub.sum() >= 50:
+                lay_stub(tag, stub, into, "root", soften=px(16, 3), fade=px(ROOT_FADE, 6))
         else:
             log("root '%s' on '%s': it lies in front there (%d%% of its end out of sight): left as it is" % (
                 tag, trunk_tag, round(100.0 * stub.sum() / max(1, want.sum()))))
+    for tag, (stub, into) in held.items():
+        lay_stub(tag, stub, into, "underlap")
 
     new_parts = []
     back_hair = [i for i, (t, _) in enumerate(btf) if "hair" in t.lower() and "back" in t.lower()]
@@ -1667,7 +1767,7 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
             canvas[own, :3] = src_rgb[own]
         canvas[own, 3] = 255
         m = own.copy()
-        n_add = n_slit = 0
+        n_add = n_slit = n_smooth = 0
         if rec is not None:
             # hidden paint stops short of the character's outer edge: the
             # last pixels there are part background, and paint under them
@@ -1701,6 +1801,40 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                     mc[ys, xs] = True
                     n_slit = len(ys)
                     n_add += n_slit
+                if tag in body_whole:
+                    # The outline of what is out of sight is ours to draw. A body
+                    # part's has no steps where its hidden paint meets what shows,
+                    # no spurs, and a limb's has no bite either (the edit drew the
+                    # fist in front of the thigh, so its split cut the fist out of
+                    # it). Only out of sight: what shows keeps the picture's edge.
+                    sl = peel.limb_slot(tag)
+                    hid_ok = (owner[c] > idx) & ~by_bg[c]
+                    own_c = own[c]
+                    grown = mc
+                    if sl is not None and sl[1] != 2:
+                        th = rigfill.thickness(mc)
+                        grown = mc | (rigfill.close_disc(mc, LIMB_BITE * th) & hid_ok)
+                        for _ in range(2):
+                            even = rigfill.smooth_shape(grown, LIMB_EVEN * th)
+                            grown = (grown & (even | own_c)) | (even & hid_ok)
+                    r = px(EDGE_SMOOTH, 3) if (sl is None or sl[1] != 2) else px(5, 2)
+                    target = rigfill.open_disc(rigfill.close_disc(grown, r), r)
+                    fill = (target | grown) & ~mc & hid_ok
+                    spur = mc & ~target & ~own_c
+                    if spur.any():
+                        ys, xs = np.nonzero(spur)
+                        canvas[c][ys, xs] = 0
+                        mc[ys, xs] = False
+                        n_add -= len(ys)
+                    if fill.any() and mc.any():
+                        cols = rigfill.nearest_colours(np.ascontiguousarray(canvas[c][..., :3]), mc, fill,
+                                                       inset=px(6, 2), smooth=px(21, 5) | 1)
+                        ys, xs = np.nonzero(fill)
+                        canvas[c][ys, xs, :3] = cols
+                        canvas[c][ys, xs, 3] = 255
+                        mc[ys, xs] = True
+                        n_add += len(ys)
+                        n_smooth = len(ys)
         sh = own & shade
         if sh.any():
             # what the part was given from the parts behind it (its strands,
@@ -1755,6 +1889,8 @@ def merge(runs, source, plan, out, no_own=False, raw_colour=False, min_island=0.
                          "claimed_unowned_px": claimed.get(tag, 0)}
             if n_slit:
                 e["fill"]["closed_px"] = n_slit
+            if n_smooth:
+                e["fill"]["smoothed_px"] = n_smooth
             if "peel_fidelity" in rec:
                 e["fill"]["peel_fidelity"] = rec["peel_fidelity"]
                 if rec["peel_fidelity"] < min_fidelity:

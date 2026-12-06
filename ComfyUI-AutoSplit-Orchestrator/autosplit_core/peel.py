@@ -94,6 +94,13 @@ LIMB_WORDS = ("arm", "hand", "finger", "leg", "foot", "feet")
 BIG_LIMB_WORDS = ("arm", "leg")          # removing these is the hard kind of edit
 LIMB_PLURAL = {"arm": "arms", "hand": "hands", "finger": "hands", "leg": "legs", "foot": "feet",
                "feet": "feet"}
+# stiff gear a forearm or a lower leg is inside of, and the limb it is worn on
+# (by its own name, or by the limb its label names: "arm guard", "leg armor").
+# The limb fills it: an edit left to itself draws a thin stick under a bracer.
+SHELL_WORDS = {"greave": "leg", "vambrace": "arm", "gauntlet": "arm", "bracer": "arm",
+               "guard": None, "armor": None, "armour": None}
+SHELL_LIMB = {"arm": "arm", "forearm": "arm", "wrist": "arm", "elbow": "arm",
+              "leg": "leg", "shin": "leg", "calf": "leg", "knee": "leg", "ankle": "leg"}
 LIMB_ALSO = {"forearm": "arm", "thigh": "leg", "shin": "leg", "calf": "leg"}   # pieces of a limb by their own name
 UPPER_WORDS = ("jacket", "coat", "shirt", "top", "vest", "hoodie", "sweater", "blouse", "cardigan",
                "tunic", "robe", "bra", "corset", "cape", "cloak")
@@ -334,6 +341,34 @@ def also_called(tag, given=()):
         if _has(tag, words):
             out += [n for n in names if n not in given and n not in out]
     return out
+
+
+def shell_limbs(tags):
+    """The limbs ('arm', 'leg') that wear stiff gear among `tags` (bracers,
+    greaves, an "arm guard"), in that order."""
+    found = set()
+    for t in tags:
+        ws = _words(t)
+        for k, limb in SHELL_WORDS.items():
+            if not _has(t, (k,)):
+                continue
+            limb = limb or next((SHELL_LIMB[w] for w in ws if w in SHELL_LIMB), None)
+            if limb:
+                found.add(limb)
+    return [x for x in ("arm", "leg") if x in found]
+
+
+def shell_text(tags):
+    """A sentence for the base-body edit about the limbs under stiff gear it
+    takes off ('' when there is none): as thick as the gear was."""
+    limbs = shell_limbs(tags)
+    if not limbs:
+        return ""
+    who = {("arm",): "arms", ("leg",): "legs"}.get(tuple(limbs), "arms and legs")
+    how = [h for k, h in (("arm", "strong forearms that taper to the wrist"),
+                          ("leg", "full, rounded calves")) if k in limbs]
+    return (" The %s under the armour are as thick as the armour that covered them: %s."
+            % (who, ", and ".join(how)))
 
 
 def join_names(names):
@@ -622,9 +657,9 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
             "prompt": ("Edit this 2D character illustration. Remove %s, so that the character's"
                        " plain base body is visible, wearing only %s. Keep exactly the same pose,"
                        " position, size, proportions, body build, face, hair, skin tone, art style"
-                       " and brushwork, and the same plain background. Paint the uncovered skin"
+                       " and brushwork, and the same plain background.%s Paint the uncovered skin"
                        " smooth, with the same soft, simple shading as the skin that already shows."
-                       % (join_names([desc[c] for c in clothes]), wears)),
+                       % (join_names([desc[c] for c in clothes]), wears, shell_text(clothes))),
 "sam_labels": ask(sam), "parts": parts, "claim_unowned": True,
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",

@@ -1300,6 +1300,106 @@ def test_fill_merge_builds_the_bare_arm_under_a_bracer():
     assert res["differs_px"] == 0 and res["missing_px"] == 0
 
 
+def test_stiff_gear_on_a_limb_asks_for_a_limb_that_fills_it():
+    # by the gear's own name, or by the limb its label names
+    assert peel.shell_limbs(["left bracer", "skirt"]) == ["arm"]
+    assert peel.shell_limbs(["right leg armor", "left arm guard"]) == ["arm", "leg"]
+    assert peel.shell_limbs(["left greave"]) == ["leg"]
+    # armour on the trunk, a bracelet and a shoulder guard say nothing about a forearm or a calf
+    assert peel.shell_limbs(["chest armor", "bracelet", "shoulder guard", "armband"]) == []
+    assert peel.shell_text(["skirt", "belt"]) == ""
+    both = peel.shell_text(["left arm guard", "left leg armor"])
+    assert "arms and legs under the armour are as thick as the armour that covered them" in both
+    assert "forearms that taper to the wrist" in both and "rounded calves" in both
+    assert "calves" not in peel.shell_text(["left arm guard"]) and "forearms" not in peel.shell_text(["left greave"])
+    # the base-body edit is told, before it is told how to paint the skin
+    H, W, src, btf, edit, shapes = _bracer_arm()
+    base = next(j for j in peel.plan(btf, src) if j.get("kind") == "base body")
+    assert "The arms under the armour are as thick as the armour that covered them" in base["prompt"]
+    assert base["prompt"].index("under the armour") < base["prompt"].index("Paint the uncovered skin")
+    H, W, src, btf, edit, shapes = _clothed()
+    base = next(j for j in peel.plan(btf, src) if j.get("kind") == "base body")
+    assert "armour" not in base["prompt"]
+
+
+def test_a_big_ball_is_round_and_a_shape_is_evened_out():
+    import cv2
+    # opening by a big ball rounds a corner to a circle, not to a polygon
+    sq = rect(400, 400, 50, 350, 50, 350)
+    op = rigfill.open_disc(sq, 100)
+    edge = op & ~cv2.erode(op.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    ys, xs = np.nonzero(edge[50:150, 50:150])              # the rounded corner
+    far = np.hypot(ys + 50 - 150, xs + 50 - 150)
+    on_arc = (ys < 99) & (xs < 99)
+    assert on_arc.sum() > 50 and np.abs(far[on_arc] - 100).max() <= 1.5
+    # closing is opening from the outside
+    notch = sq & ~rect(400, 400, 180, 220, 50, 80)
+    assert rigfill.close_disc(notch, 40)[200, 60] and not rigfill.close_disc(notch, 10)[200, 60]
+    # evening out: a straight edge stays, a step is levelled, a spur goes
+    m = rect(300, 300, 50, 250, 100, 200)
+    m[50:150, 88:100] = True                               # a step of 12 px half way down the left edge
+    m[200:204, 200:230] = True                             # a spur
+    ev = rigfill.smooth_shape(m, 10)
+    assert ev[150, 195] and not ev[150, 205]               # the straight right edge, where it was
+    assert not ev[202, 220]
+    left = [int(np.argmax(ev[y])) for y in (70, 140, 150, 160, 230)]
+    assert left[0] <= 89 and left[-1] >= 99 and left[0] < left[1] <= left[2] <= left[3] < left[-1]
+    assert rigfill.smooth_shape(m, 0).sum() == m.sum()
+
+
+def test_the_line_between_two_parts_is_evened_out_where_it_was_moved():
+    from autosplit_core import fillmerge
+    H, W = 120, 120
+    owner = np.full((H, W), -1, np.int32)
+    owner[10:110, 10:60] = 3
+    owner[10:110, 60:110] = 5
+    zone = np.zeros((H, W), bool)
+    for y in range(20, 100, 16):                           # teeth of 8 px along the line
+        owner[y:y + 8, 60:68] = 3
+        zone[y:y + 8, 60:68] = True
+    before = owner.copy()
+    n = fillmerge.even_seam(owner, 3, 5, zone, 9)
+    assert n > 0
+    line = [int(np.argmax(owner[y] == 5)) for y in range(24, 96)]
+    assert max(line) - min(line) <= 3                      # one stroke, between the two lines it was made of
+    assert 60 <= min(line) and max(line) <= 68
+    assert set(np.unique(owner)) == {-1, 3, 5}
+    assert ((owner >= 0) == (before >= 0)).all()            # nothing else changes hands
+    far = np.ones((H, W), bool)
+    far[10:112, 40:90] = False
+    assert (owner[far] == before[far]).all()
+    assert fillmerge.even_seam(owner, 3, 5, np.zeros((H, W), bool), 9) == 0
+
+
+def test_fill_merge_gives_a_limb_one_smooth_outline_out_of_sight():
+    import tempfile
+    from PIL import Image
+    from autosplit_core import checks, fillmerge
+    from autosplit_core.parts import back_to_front, load_pass
+    H, W, src, btf, edit, shapes = _clothed()
+    # the edit drew the left thigh 14 px narrower under the shorts than the leg that shows
+    shapes["left leg"] = rect(H, W, 470, 620, 250, 320) | rect(H, W, 440, 470, 264, 320)
+    edit[440:470, 250:264] = (150, 150, 150)
+    root = tempfile.mkdtemp()
+    body = _write_pass(os.path.join(root, "body"), W, H, [(t, m, src) for t, m in btf])
+    run = _write_pass(os.path.join(root, "peel"), W, H, [(t, m, edit) for t, m in shapes.items()])
+    Image.fromarray(edit).save(os.path.join(root, "peel.png"))
+    jobs = peel.plan(btf, src)
+    base = next(j for j in jobs if j.get("kind") == "base body")
+    plan = [peel.peel_step(base, os.path.join(root, "peel.png"), run)] + [j for j in jobs if peel.is_rule(j)]
+    out = os.path.join(root, "filled")
+    fillmerge.merge([body], src, plan, out, log=lambda s: None)
+    parts = {p.tag: p for p in load_pass(out)}
+    leg = _on_canvas(parts["left leg"], H, W)
+    # no step where the hidden thigh meets the leg that shows: its edge runs on, in skin
+    assert leg[464, 254, 3] == 255 and leg[458, 258, 3] == 255
+    assert np.abs(leg[462, 256, :3].astype(int) - (228, 170, 140)).max() <= 30
+    # what shows keeps the picture's edge, and nothing is added where it would show
+    assert leg[480, 250, 3] == 255 and leg[480, 248, 3] == 0
+    res = checks.rest_pose(back_to_front(list(parts.values())), src)
+    assert res["differs_px"] == 0 and res["missing_px"] == 0
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
