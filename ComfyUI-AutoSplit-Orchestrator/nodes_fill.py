@@ -450,7 +450,11 @@ class AutoSplitFillKlein:
         view = exploded(back_to_front(filled), W, H, 0.12).convert("RGB")
         sheet = _contact_sheet(view, thumbs, silhouette)
         report = "\n".join(lines)
-        return {"ui": {"autosplit_fill": [{"folder": out, "work": work}]},
+        # "face": the facial pass that goes with the filled body: the face rig when
+        # one was built ("face_rig"), else the facial pass as it was found, else None
+        return {"ui": {"autosplit_fill": [{"folder": out, "work": work,
+                                           "face": runs[1] if len(runs) > 1 else None,
+                                           "face_rig": len(runs) > 1 and runs[1] != face_dir}]},
                 "result": (report, _to_tensor(sheet))}
 
 

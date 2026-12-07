@@ -45,7 +45,7 @@ The parts that still score low swallow a neighbour. SAM 3's "jacket" includes bo
 7. **Facial detail.** The head is cropped and upscaled 2x, a second pass finds eyes, irises, eyebrows, nose and lips, and their positions are mapped back to the full picture. Facial parts slot in directly in front of the face, not on top of everything.
 8. **Output.** Each run writes to its own folder, `<output_directory>/<run_id>/`, with part PNGs and `parts_metadata.json` (schema 2: full-image boxes, draw index, flags, what each part is in front of, and why).
 
-**In Krita**, **Split Character** runs the workflow on a background thread, imports each part as a named layer at its position in draw order, and reports anything flagged. **Export to Spine** writes a Spine 4.3.22 skeleton: root bone, one slot and region attachment per part, default skin, the same draw order.
+**In Krita**, the docker holds the character's part list. **Check part list** runs the split alone (about 15 seconds) and lists a verdict for every line; clicking a line shows on the canvas what its label found, and the first row shows what no line found. **Split and fill** runs the whole workflow on a background thread and brings the filled parts in as named layers in draw order, the face rig in its own group directly in front of the face. **Export to Spine** writes a Spine 4.3.22 skeleton from those parts: root bone, one slot and region attachment per part, default skin, the same draw order.
 
 A worked example is committed in [`examples/salena/`](examples/salena/): the 27 part PNGs and the Spine JSON from the run measured above.
 
@@ -57,8 +57,8 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 |---|---|
 | `ComfyUI-AutoSplit-Orchestrator/` | The custom ComfyUI nodes: `AutoSplitOrchestratorSAM3` (the main orchestrator), `HeadCropUpscale`, `AutoSplitFillKlein` (the hidden-area fill), `AsymmetricMaskExpand`, `SplitLeftRight`, and the legacy SAM 2 orchestrator. |
 | `ComfyUI-AutoSplit-Orchestrator/autosplit_core/` | The logic the nodes use, free of ComfyUI so it can be tested on its own: mask cleanup, left/right assignment, evidence-based draw order, facial merge, pixel ownership (`ownership.py`, `gaps.py`, `extras.py`), fill planning (`peel.py`), rigging rules (`rigfill.py`), the fill merge (`fillmerge.py`) and the rest-pose check (`checks.py`). |
-| `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with **Split Character**, **Export to Spine** and **Generate Skin**. Standard library only, so it runs in Krita's bundled Python with nothing to install. |
-| `krita_plugin/autosplit_studio/comfy_client.py` | The ComfyUI client every entry point shares: upload, queue with a run id, wait, read the run's metadata, place parts, order them. |
+| `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with the part list, **Check part list**, **Split and fill**, **Export to Spine** and **Generate Skin**. Standard library and Krita's own Qt only, so it runs in Krita's bundled Python with nothing to install. `highlight.py` draws a line's find on the canvas. |
+| `krita_plugin/autosplit_studio/comfy_client.py` | The ComfyUI client every entry point shares: upload, put the part list in, queue with a run id, wait, read the check and the run's parts, place them, order them. |
 | `2D_Character_AutoSplit_SAM3.json` | The ComfyUI workflow in API format. |
 | `2D_Character_AutoSplit_Rig.json` | The whole process in one workflow (API format): body split, head crop, facial split with the face-rig list, hidden-area fill and face rig. Its body list is a starter: the body's own parts, with a line to add for each thing the character wears. |
 | `comfy_autosplit_test.py` | Runs a split from a terminal, without Krita. |
@@ -101,14 +101,21 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 | `AUTOSPLIT_COMFY_ROOT` | Your ComfyUI install root | `<repo>/../AI Work/ComfyUI-Easy-Install/ComfyUI`, then `<repo>/../ComfyUI-Easy-Install/ComfyUI` |
 | `AUTOSPLIT_COMFY_URL` | ComfyUI server address | `http://127.0.0.1:8188` |
 | `AUTOSPLIT_COMFY_OUTPUT` | ComfyUI output folder | `<COMFY_ROOT>/output` |
-| `AUTOSPLIT_WORKFLOW` | Workflow the plugin runs | `<project>/2D_Character_AutoSplit_SAM3.json` |
+| `AUTOSPLIT_WORKFLOW` | Workflow the plugin runs | `<project>/2D_Character_AutoSplit_Rig.json` |
 | `AUTOSPLIT_INPUT` | Image for the terminal driver | `<project>/input/character.png` |
 | `AUTOSPLIT_OUT` | Where Spine output is written | `<project>/spine_export` (not committed) |
 | `AUTOSPLIT_CHARACTER` | Skeleton name for `spine_export.py` | `character` |
 
 ## Use
 
-Open a flat character image in Krita and click **Split Character**. Each split gets its own run id, so a new run never mixes with an old one. Then click **Export to Spine**, import the JSON into Spine with **Import Data**, and point the images path at the `images/` folder beside it. The character arrives assembled and ready to rig.
+Open a flat character image in Krita (8-bit RGB) and open the **AutoSplit Studio** docker.
+
+1. **Write the part list.** The box starts with the body (face, hair, neck, arms, hands, legs, feet); add one line for each thing the character wears. `name = a + b` joins what two labels find into one part, ` - c` cuts something away. The list is kept with the document (inside a `.kra`; for other files it is remembered on this computer).
+2. **Check part list.** About 15 seconds. Every line comes back with a verdict: `ok`; `low` (found only at low confidence, look at it); `same` (the same pixels as another part, so one of the two labels is wrong); `none` (nothing found, try another word). Click a line and the canvas shows what it found, on a layer called `part list check`; the first row shows what no line found, which is what the list still needs a line for. Change the words and check again until the list is right. **Hide highlight** takes the layer off.
+3. **Split and fill.** A few minutes. The parts arrive whole, hidden areas painted, as named layers in a `character_parts` group in draw order, with the face rig in a `face` group directly in front of the face. The log names each edit as it is drawn. A character whose face cannot be read as a rig (a beast) keeps its features on the head.
+4. **Export to Spine**, import the JSON into Spine with **Import Data**, and point the images path at the `images/` folder beside it. The character arrives assembled and ready to rig.
+
+Each run gets its own run id, so a new run never mixes with an old one, and a second run does not feed the first run's layers back in.
 
 Without Krita:
 
@@ -180,7 +187,7 @@ python tools/gt_from_psd.py <layered.psd> --group <view group> --out <gt folder>
 python tools/evaluate.py --gt <gt folder> --map tools/gt_maps/<map>.json --run <body run> --run <facial run>
 python tools/wiggle.py --run <body run> --run <facial run> --gt <gt folder> --out sheet.png
 python tools/part_diff.py --gt <gt folder> --map tools/gt_maps/<map>.json --run <body run> --run <facial run> --out diff.jpg
-python tests/test_core.py && python tests/test_tools.py && python tests/test_node_smoke.py && python tests/test_fill_smoke.py
+python tests/test_core.py && python tests/test_tools.py && python tests/test_node_smoke.py && python tests/test_fill_smoke.py && python tests/test_krita_plugin.py
 ```
 
 The map file ties the tool's part names to the PSD's layer names (`tools/gt_maps/salena_fa.json` is the example). `--group /` takes the PSD's top level when the view is loose layers and not a group, `--skip "* side*"` leaves out layers by name (a second view kept on the same canvas), and `--crop 150` cuts the canvas down to the view. Check which side a PSD calls left before writing its map: some name sides as the viewer sees them, and the tool names the character's own (`tools/gt_maps/shiloh_34.json` is a map for one of those).

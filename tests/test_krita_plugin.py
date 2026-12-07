@@ -1,0 +1,437 @@
+"""
+Tests for the Krita plugin outside Krita.
+
+The plugin's ComfyUI client is standard library only, so its part is tested
+against a made-up ComfyUI (the three HTTP calls are replaced). The docker
+itself needs Krita; here it runs against a small stand-in for Krita's Python
+API with Qt drawing to nowhere, which checks what the docker does with a
+document: the part list kept with it, the verdict list, the highlight layer,
+the parts coming in as layers. Those tests are skipped where PyQt5 is not
+installed.
+
+    python tests/test_krita_plugin.py
+"""
+import json
+import os
+import sys
+import tempfile
+import types
+
+import numpy as np
+from PIL import Image
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PLUGIN = os.path.join(ROOT, "krita_plugin")
+WORKFLOW = os.path.join(ROOT, "2D_Character_AutoSplit_Rig.json")
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PyQt5.QtCore import QByteArray, Qt
+    from PyQt5.QtGui import QImage
+    from PyQt5.QtWidgets import QApplication, QWidget
+    HAVE_QT = True
+except Exception:   # Krita brings its own PyQt5; a plain Python may have none
+    HAVE_QT = False
+
+
+def _client():
+    """comfy_client alone, without the package (whose __init__ needs Krita)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "autosplit_comfy_client", os.path.join(PLUGIN, "autosplit_studio", "comfy_client.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _png(path, w, h, rgba=(200, 120, 90, 255)):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    Image.fromarray(np.full((h, w, 4), rgba, np.uint8), "RGBA").save(path)
+
+
+def _body_pass(folder, W=200, H=300, suffix=""):
+    """A body pass as the split (or the fill) writes it: three parts and a check."""
+    parts = [("torso", [60, 100, 140, 200], 0), ("face", [80, 40, 120, 90], 1), ("left arm", [140, 100, 170, 190], 2)]
+    meta = {"schema_version": 2, "character": "test", "pass": "body", "image_size": [W, H], "parts": []}
+    for tag, (x0, y0, x1, y1), di in parts:
+        fn = "test_%s.png" % tag.replace(" ", "_")
+        _png(os.path.join(folder, fn), x1 - x0, y1 - y0)
+        meta["parts"].append({"tag": tag, "file": fn, "xyxy": [x0, y0, x1 - 1, y1 - 1], "xyxy_full": [x0, y0, x1, y1],
+                              "draw_index": di, "z_order": 2 - di, "flags": []})
+    json.dump(meta, open(os.path.join(folder, "parts_metadata.json"), "w"))
+    if not suffix:
+        _png(os.path.join(folder, "check", "no_label.png"), 30, 40, (255, 255, 255, 255))
+        rec = {"schema_version": 1, "pass": "body", "image_size": [W, H], "rows": [
+            {"label": "torso", "status": "ok", "score": 0.9, "share": 0.4, "note": "", "file": "test_torso.png", "xyxy_full": [60, 100, 140, 200]},
+            {"label": "face", "status": "ok", "score": 0.8, "share": 0.1, "note": "", "file": "test_face.png", "xyxy_full": [80, 40, 120, 90]},
+            {"label": "left arm", "status": "low", "score": 0.25, "share": 0.1, "note": "found only at low confidence: check that this is it",
+             "file": "test_left_arm.png", "xyxy_full": [140, 100, 170, 190]},
+            {"label": "belt", "status": "none", "score": 0.0, "share": 0.0, "note": "nothing found: try another word for it", "file": None, "xyxy_full": None}],
+            "left_over": {"share": 0.06, "file": "check/no_label.png", "xyxy_full": [30, 100, 60, 140]}}
+        json.dump(rec, open(os.path.join(folder, "check", "part_list_check.json"), "w"))
+    return folder
+
+
+def _face_rig(folder, W=200, H=300):
+    meta = {"schema_version": 2, "character": "test", "pass": "facial", "image_size": [W, H],
+            "face_rig": {"from": "x"}, "parts": []}
+    for i, (tag, box) in enumerate([("left eyeball", [85, 55, 97, 63]), ("nose", [96, 60, 104, 74])]):
+        fn = "test_%s.png" % tag.replace(" ", "_")
+        _png(os.path.join(folder, fn), box[2] - box[0], box[3] - box[1], (250, 250, 250, 255))
+        meta["parts"].append({"tag": tag, "file": fn, "xyxy": box, "xyxy_full": box, "draw_index": i, "flags": ["face_rig"]})
+    json.dump(meta, open(os.path.join(folder, "parts_metadata.json"), "w"))
+    return folder
+
+
+class FakeComfy:
+    """Stands in for ComfyUI's three calls. When a workflow is queued it
+    'runs' it: writes what the nodes in it would write under `out`, and
+    answers /history with the outputs those nodes report (or with none, as an
+    older node package would)."""
+    def __init__(self, cc, out, report_ui=True):
+        self.cc, self.out, self.report_ui, self.queued = cc, out, report_ui, []
+        cc.upload_image = lambda url, path: "uploaded.png"
+        cc._post_json = self.post
+        cc._get_json = self.get
+        cc.time.sleep = lambda s: None
+
+    def post(self, url, obj, timeout=120):
+        wf = obj["prompt"]
+        self.queued.append(wf)
+        outputs = {}
+        body_k = self.cc.body_orchestrator(wf)
+        body = os.path.join(self.out, wf[body_k]["inputs"]["output_directory"], wf[body_k]["inputs"]["run_id"])
+        _body_pass(body)
+        outputs[body_k] = {"autosplit": [{"folder": body, "pass": "body", "run_id": wf[body_k]["inputs"]["run_id"],
+                                          "check": os.path.join(body, "check", "part_list_check.json")}]}
+        for k, n in wf.items():
+            if n["class_type"] == self.cc.ORCHESTRATOR and k != body_k:
+                face = os.path.join(self.out, n["inputs"]["output_directory"], n["inputs"]["run_id"])
+                os.makedirs(face, exist_ok=True)
+                outputs[k] = {"autosplit": [{"folder": face, "pass": "facial"}]}
+            if n["class_type"] == self.cc.FILL:
+                _body_pass(body + "_filled", suffix="_filled")
+                _png(os.path.join(body + "_fill", "base_body_edit.png"), 8, 8)
+                rig = _face_rig(face + "_filled")
+                outputs[k] = {"autosplit_fill": [{"folder": body + "_filled", "work": body + "_fill",
+                                                  "face": rig, "face_rig": True}]}
+        self.entry = {"status": {"completed": True, "status_str": "success"},
+                      "outputs": outputs if self.report_ui else {"9": {"images": []}}}
+        return {"prompt_id": "pid1"}
+
+    def get(self, url, timeout=30):
+        return {"pid1": self.entry} if "/history/" in url else {}
+
+
+def test_the_check_run_is_the_body_split_alone_with_the_users_list():
+    cc = _client()
+    wf = json.load(open(WORKFLOW, encoding="utf-8"))
+    body = cc.body_orchestrator(wf)
+    assert wf[body]["class_type"] == cc.ORCHESTRATOR and "crop_transform" not in wf[body]["inputs"]
+    starter = cc.part_list(wf)
+    assert "left arm" in starter and "face" in starter
+    n_all = len(wf)
+    full, folders = cc.prepare(json.loads(json.dumps(wf)), "pic.png", "head\ncape = cloak + leaves", "r1")
+    assert len(full) == n_all and folders["body"].endswith("r1") and folders["face"].endswith("r1")
+    assert folders["body"] != folders["face"]
+    assert full[body]["inputs"]["part_labels"] == "head\ncape = cloak + leaves\n"
+    assert all(n["inputs"]["output_mode"] == "alpha_mask" and n["inputs"]["run_id"] == "r1"
+               for n in full.values() if n["class_type"] == cc.ORCHESTRATOR)
+    assert [n["inputs"]["image"] for n in full.values() if n["class_type"] == "LoadImage"] == ["pic.png"]
+    named, _ = cc.prepare(json.loads(json.dumps(wf)), "pic.png", "", "r3", character="Loot goblin (v2)")
+    assert {n["inputs"]["character_name"] for n in named.values() if n["class_type"] == cc.ORCHESTRATOR} == {"Loot_goblin__v2"}
+    only, folders = cc.prepare(json.loads(json.dumps(wf)), "pic.png", "", "r2", check_only=True)
+    kinds = sorted(n["class_type"] for n in only.values())
+    assert cc.ORCHESTRATOR in kinds and "LoadImage" in kinds and len(only) < n_all
+    assert not any(k in kinds for k in (cc.FILL, "HeadCropUpscale", "PreviewImage")) and kinds.count(cc.ORCHESTRATOR) == 1
+    assert folders["face"] is None and only[body]["inputs"]["part_labels"] == wf[body]["inputs"]["part_labels"]   # empty box: the starter list
+    for n in only.values():     # nothing left pointing at a node that was dropped
+        assert all(str(v[0]) in only for v in n["inputs"].values() if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int))
+
+
+def test_a_check_and_a_whole_run_come_back_from_comfyui_with_their_folders():
+    for report_ui in (True, False):     # a current node says where it wrote; an older one does not
+        cc = _client()
+        with tempfile.TemporaryDirectory() as out:
+            fake = FakeComfy(cc, out, report_ui)
+            said = []
+            rec = cc.run_check("http://x", WORKFLOW, "pic.png", "torso\nface\nleft arm\nbelt", out, progress=said.append, run_id="c1")
+            assert rec["run_id"] == "c1" and [r["label"] for r in rec["rows"]] == ["torso", "face", "left arm", "belt"]
+            assert all(os.path.isfile(r["_path"]) for r in rec["rows"] if r["file"]) and rec["rows"][3]["_path"] is None
+            assert os.path.isfile(rec["left_over"]["_path"]) and cc.check_summary(rec) == (2, 4, 0.06)
+            assert cc.FILL not in [n["class_type"] for n in fake.queued[-1].values()]
+            res = cc.run_rig("http://x", WORKFLOW, "pic.png", "torso\nface\nleft arm\nbelt", out, progress=said.append, run_id="r1")
+            assert [p["pass"] for p in res["passes"]] == ["body", "facial"] and res["face_rig"]
+            assert res["passes"][0]["folder"].endswith("r1_filled") and res["passes"][1]["folder"].endswith("r1_filled")
+            assert res["check"]["rows"][2]["status"] == "low"
+            assert any("edit drawn: base body" in m for m in said), said
+            # the filled parts, back to front, the face rig directly in front of the face
+            entries = cc.read_parts(out, passes=res["passes"])
+            order = [e["tag"] for e in cc.draw_order(entries)]
+            assert order == ["torso", "face", "left eyeball", "nose", "left arm"], order
+            eye = [e for e in entries if e["tag"] == "left eyeball"][0]
+            assert cc.placement(eye) == (85, 55, 12, 8, 1.0)      # a face rig is at the picture's own scale
+
+
+def test_a_run_that_fails_says_what_comfyui_said():
+    cc = _client()
+    with tempfile.TemporaryDirectory() as out:
+        fake = FakeComfy(cc, out)
+        fake.post_ok = fake.post
+
+        def post(url, obj, timeout=120):
+            fake.post_ok(url, obj)
+            fake.entry = {"status": {"status_str": "error", "messages": [
+                ["execution_error", {"exception_message": "Auto-Split Fill: edit_model is 'FLUX 3 Klein' but its model is not chosen"}]]}}
+            return {"prompt_id": "pid1"}
+        cc._post_json = post
+        try:
+            cc.run_rig("http://x", WORKFLOW, "pic.png", "torso", out)
+            assert False, "should have raised"
+        except RuntimeError as e:
+            assert "its model is not chosen" in str(e)
+
+
+# ------------------------------------------------------------------ Qt part
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def test_a_find_is_shown_as_a_hole_in_a_veil_with_a_ring_round_it():
+    if not HAVE_QT:
+        print("PyQt5 missing - skipped")
+        return
+    _app()
+    sys.path.insert(0, PLUGIN)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autosplit_highlight", os.path.join(PLUGIN, "autosplit_studio", "highlight.py"))
+    hl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hl)
+    part = QImage(40, 30, QImage.Format_ARGB32)
+    part.fill(0xFFC87850)
+    over = hl.overlay(200, 120, part, 80, 40, (70, 200, 110), ring=4)
+    raw = np.frombuffer(hl.pixels(over), np.uint8).reshape(120, 200, 4)     # blue, green, red, alpha
+    assert tuple(raw[5, 5]) == (0, 0, 0, hl.VEIL)                 # the veil, away from the find
+    assert raw[50, 100, 3] == 0                                   # the find itself shows through
+    assert tuple(raw[38, 100]) == (110, 200, 70, 255)             # the ring just outside it, in the verdict's colour
+    assert tuple(raw[55, 122]) == (110, 200, 70, 255) and tuple(raw[55, 130]) == (0, 0, 0, hl.VEIL)
+
+
+class _Node:
+    def __init__(self, doc, name, kind):
+        self.doc, self._name, self.kind, self.children, self.parent, self._visible, self.pixels = doc, name, kind, [], None, True, None
+
+    def name(self):
+        return self._name
+
+    def visible(self):
+        return self._visible
+
+    def setVisible(self, v):
+        self._visible = bool(v)
+
+    def childNodes(self):
+        return list(self.children)
+
+    def addChildNode(self, node, above):
+        node.parent = self
+        self.children.append(node)
+        return True
+
+    def remove(self):
+        self.parent.children.remove(self)
+        return True
+
+    def setPixelData(self, data, x, y, w, h):
+        assert len(bytes(data)) == w * h * 4, (len(bytes(data)), w, h)
+        self.pixels = (x, y, w, h)
+
+
+class _Doc:
+    def __init__(self, w, h, file_name):
+        self.w, self.h, self._file, self.notes, self.modified, self.exports = w, h, file_name, {}, False, []
+        self.root = _Node(self, "root", "group")
+
+    def width(self):
+        return self.w
+
+    def height(self):
+        return self.h
+
+    def fileName(self):
+        return self._file
+
+    def name(self):
+        return "doc"
+
+    def colorModel(self):
+        return "RGBA"
+
+    def colorDepth(self):
+        return "U8"
+
+    def rootNode(self):
+        return self.root
+
+    def createNode(self, name, kind):
+        return _Node(self, name, kind)
+
+    def createGroupLayer(self, name):
+        return _Node(self, name, "group")
+
+    def refreshProjection(self):
+        pass
+
+    def setBatchmode(self, b):
+        pass
+
+    def exportImage(self, path, info):
+        # what is on show when the picture is exported
+        self.exports.append([n.name() for n in self.root.children if n.visible()])
+        Image.new("RGB", (self.w, self.h), (220, 220, 220)).save(path)
+        return True
+
+    def annotation(self, key):
+        return QByteArray(self.notes.get(key, b""))
+
+    def setAnnotation(self, key, description, data):
+        self.notes[key] = bytes(data)
+
+    def setModified(self, m):
+        self.modified = m
+
+
+def _fake_krita(doc):
+    """A module called `krita` with as much of Krita's Python API as the
+    docker uses."""
+    mod = types.ModuleType("krita")
+
+    class DockWidget(QWidget):
+        def setWidget(self, w):
+            self._w = w
+
+    class Krita:
+        _settings = {}
+
+        @staticmethod
+        def instance():
+            return Krita
+
+        @staticmethod
+        def activeDocument():
+            return mod._doc
+
+        @staticmethod
+        def addDockWidgetFactory(f):
+            pass
+
+        @staticmethod
+        def readSetting(group, name, default):
+            return Krita._settings.get((group, name), default)
+
+        @staticmethod
+        def writeSetting(group, name, value):
+            Krita._settings[(group, name)] = value
+
+    mod._doc = doc
+    mod.Krita, mod.DockWidget, mod.InfoObject = Krita, DockWidget, type("InfoObject", (), {})
+    mod.DockWidgetFactory = lambda *a: None
+    mod.DockWidgetFactoryBase = type("DockWidgetFactoryBase", (), {"DockRight": 1})
+    return mod
+
+
+def _wait(docker):
+    """Let the worker finish and its signals arrive."""
+    docker._worker.wait(20000)
+    for _ in range(50):
+        _app().processEvents()
+
+
+def test_the_docker_checks_a_list_shows_a_find_and_brings_the_filled_parts_in():
+    if not HAVE_QT:
+        print("PyQt5 missing - skipped")
+        return
+    app = _app()
+    with tempfile.TemporaryDirectory() as out:
+        doc = _Doc(200, 300, os.path.join(out, "hero.kra"))
+        doc.root.addChildNode(_Node(doc, "Background", "paintlayer"), None)
+        for name in [m for m in sys.modules if m == "krita" or m.startswith("autosplit_studio")]:
+            del sys.modules[name]
+        sys.modules["krita"] = _fake_krita(doc)
+        sys.path.insert(0, PLUGIN)
+        os.environ["AUTOSPLIT_PROJECT"] = ROOT
+        os.environ["AUTOSPLIT_COMFY_OUTPUT"] = out
+        try:
+            from autosplit_studio import autosplit_docker as ad
+            from autosplit_studio import comfy_client as cc
+            FakeComfy(cc, out)
+            cc.check_server = lambda url, timeout=8: None
+            cc.has_node = lambda url, kind, timeout=8: True
+            d = ad.AutoSplitDocker()
+            assert "left arm" in d.list_edit.toPlainText() and not d.rows.isVisibleTo(d._w)    # the starter list to begin with
+
+            # the check: the list is kept with the document, the verdicts come back worst first
+            d.list_edit.setPlainText("torso\nface\nleft arm\nbelt")
+            d.on_check()
+            _wait(d)
+            assert doc.notes[ad.ANNOTATION] == b"torso\nface\nleft arm\nbelt" and doc.modified
+            texts = [d.rows.item(i).text() for i in range(d.rows.count())]
+            assert texts[0].startswith("no line found this") and "6.0%" in texts[0], texts
+            assert [t.split()[0] for t in texts[1:]] == ["none", "low", "ok", "ok"] and "belt" in texts[1] and "left arm" in texts[2]
+            assert "2 of 4 lines need a look" in d.info.text() and d.btn.isEnabled()
+            queued = sys.modules["autosplit_studio.comfy_client"]._post_json.__self__.queued[-1]
+            assert {n["inputs"]["character_name"] for n in queued.values() if n["class_type"] == cc.ORCHESTRATOR} == {"hero"}
+
+            # a click shows the find on one layer over the picture; another click replaces it
+            d.on_row(d.rows.item(2))
+            top = doc.root.children[-1]
+            assert top.name() == ad.HIGHLIGHT_LAYER and top.pixels == (0, 0, 200, 300)
+            d.on_row(d.rows.item(0))
+            assert [n.name() for n in doc.root.children].count(ad.HIGHLIGHT_LAYER) == 1
+            d.on_row(d.rows.item(1))            # a line that found nothing: no layer, and the reason
+            assert ad.HIGHLIGHT_LAYER not in [n.name() for n in doc.root.children] and "try another word" in d.info.text()
+
+            # the whole run: the highlight is not in the exported picture; the parts come in as layers
+            d.on_row(d.rows.item(2))
+            d.on_split()
+            _wait(d)
+            assert doc.exports[-1] == ["Background"], doc.exports
+            group = doc.root.children[-1]
+            assert group.name() == ad.PARTS_GROUP and group.kind == "group"
+            names = [n.name() for n in group.children]
+            assert names == ["torso", "face", "face", "left arm"] and group.children[2].kind == "group", names
+            assert [n.name() for n in group.children[2].children] == ["left eyeball", "nose"]
+            assert group.children[0].pixels == (60, 100, 80, 100) and group.children[2].children[0].pixels == (85, 55, 12, 8)
+            assert "Created 5 part layers" in d.info.text() and d._last_run["face_rig"]
+
+            # a second run does not feed the first run's parts back in
+            d.on_split()
+            _wait(d)
+            assert doc.exports[-1] == ["Background"] and [n.name() for n in doc.root.children].count(ad.PARTS_GROUP) == 2
+
+            # another document: its own list (here none yet, so the starter list)
+            other = _Doc(200, 300, os.path.join(out, "villain.png"))
+            sys.modules["krita"]._doc = other
+            d.canvasChanged(None)
+            assert d.list_edit.toPlainText() == d._starter_list() and "left arm" in d._starter_list() and d.rows.count() == 0
+            sys.modules["krita"]._doc = doc
+            d.canvasChanged(None)
+            assert d.list_edit.toPlainText() == "torso\nface\nleft arm\nbelt"
+        finally:
+            sys.path.remove(PLUGIN)
+            for name in [m for m in sys.modules if m == "krita" or m.startswith("autosplit_studio")]:
+                del sys.modules[name]
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for fn in fns:
+        try:
+            fn()
+            print("ok   ", fn.__name__)
+        except AssertionError as e:
+            failed += 1
+            print("FAIL ", fn.__name__, e)
+    print("%d/%d passed" % (len(fns) - failed, len(fns)))
+    sys.exit(1 if failed else 0)

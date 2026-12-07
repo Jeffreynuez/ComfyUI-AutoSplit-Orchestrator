@@ -17,6 +17,9 @@ split into an answer the user can read at a glance:
             how much of the character it is. Tiles take the figure's shape. A last tile lights up what no
             label found: the things the list still has no line for.
   report()  the same as text.
+  record()  the same as plain data, with the mask of what no label found: the
+            split saves it as <pass>/check/part_list_check.json so that a
+            program (the Krita plugin) can show a line's find on the canvas.
 
 Pure Python + numpy + OpenCV + Pillow, so it can be tested without ComfyUI.
 """
@@ -110,6 +113,41 @@ def report(rws, left_over_share):
     return lines
 
 
+def unfound(rws, character):
+    """What no label found: (HxW bool mask, its share of the character)."""
+    owned = np.zeros(character.shape, bool)
+    for r in rws:
+        if r["mask"] is not None:
+            owned |= r["mask"]
+    nobody = character & ~owned
+    return nobody, float(nobody.sum()) / max(1, int(character.sum()))
+
+
+def record(rws, nobody=None, share=0.0, files=None):
+    """The check as plain data, for a program to read (the Krita plugin lights
+    up what a line found): the verdict rows without their masks, each with the
+    part file the split saved for it (files: {label: {"file", "xyxy_full"}}),
+    and where the left-over mask was written.
+    Returns (dict, left-over crop as an RGBA uint8 array or None)."""
+    files = files or {}
+    out = {"schema_version": 1, "rows": [], "left_over": None}
+    for r in rws:
+        row = {"label": r["label"], "status": r["status"], "score": round(float(r["score"]), 4),
+               "share": round(float(r["share"]), 5), "note": r["note"], "file": None, "xyxy_full": None}
+        row.update(files.get(r["label"]) or {})
+        out["rows"].append(row)
+    crop = None
+    if nobody is not None and share >= LEFT_OVER and nobody.any():
+        ys, xs = np.nonzero(nobody)
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        m = nobody[y0:y1, x0:x1]
+        crop = np.zeros(m.shape + (4,), np.uint8)
+        crop[m] = 255
+        out["left_over"] = {"share": round(float(share), 5), "file": "check/no_label.png",
+                            "xyxy_full": [x0, y0, x1, y1]}
+    return out, crop
+
+
 def _font(size):
     try:
         return ImageFont.load_default(size=size)
@@ -149,12 +187,7 @@ def sheet(rgb, rws, character, cols=None, tile=420, left_over=True):
         cv2.drawContours(img, cs, -1, colour, 2)
         return img
 
-    owned = np.zeros((H, W), bool)
-    for r in rws:
-        if r["mask"] is not None:
-            owned |= r["mask"]
-    nobody = character & ~owned
-    share = float(nobody.sum()) / max(1, int(character.sum())) if left_over else 0.0
+    nobody, share = unfound(rws, character) if left_over else (None, 0.0)
     cells = [(r["label"], r["status"], "%.2f  %.1f%%" % (r["score"], 100 * r["share"]) if r["mask"] is not None
               else "not found", lit(r["mask"], COLOURS[r["status"]])) for r in rws]
     if share >= LEFT_OVER:

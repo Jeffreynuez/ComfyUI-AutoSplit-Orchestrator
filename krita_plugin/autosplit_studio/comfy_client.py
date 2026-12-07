@@ -8,6 +8,14 @@ this same module.
   check the server -> upload image -> strip optional Florence-2 -> force alpha
   -> stamp a run id on every AutoSplit node -> queue -> wait -> read the run's
   own output folders (never whatever an older run left on disk)
+
+Three runs share that path:
+  run_check  the body split alone with the user's part list (seconds): what
+             every line found, for the part list check;
+  run_rig    the whole workflow (split, face, fill): the filled parts and the
+             face rig, ready to come in as layers;
+  run_split  the split alone on the older two-pass workflow (the terminal
+             driver still uses it).
 """
 import json
 import os
@@ -55,6 +63,14 @@ def check_server(comfy_url, timeout=8):
             "The ComfyUI at %s has no AutoSplit node. Another ComfyUI (for example "
             "Krita AI Diffusion's own server) may be holding the port. Start the "
             "Easy-Install ComfyUI, or point AUTOSPLIT_COMFY_URL at it." % comfy_url)
+
+
+def has_node(comfy_url, class_type, timeout=8):
+    """True when this ComfyUI has a node of that class."""
+    try:
+        return class_type in _get_json(comfy_url + "/object_info/" + class_type, timeout=timeout)
+    except Exception:
+        return False
 
 
 def new_run_id():
@@ -146,6 +162,223 @@ def stamp_run_id(wf, run_id):
     return [n["inputs"].get("output_directory", "") for n in orch.values()]
 
 
+ORCHESTRATOR = "AutoSplitOrchestratorSAM3"
+FILL = "AutoSplitFillKlein"
+
+
+def _is_link(v, wf):
+    return isinstance(v, list) and len(v) == 2 and str(v[0]) in wf and isinstance(v[1], int)
+
+
+def body_orchestrator(wf):
+    """Key of the body pass's orchestrator: the one that is not fed a head
+    crop. None when the workflow has no split."""
+    for k, n in wf.items():
+        if isinstance(n, dict) and n.get("class_type") == ORCHESTRATOR \
+                and not isinstance(n.get("inputs", {}).get("crop_transform"), list):
+            return k
+    return None
+
+
+def part_list(wf):
+    """The body pass's part list as the workflow has it (the starter list)."""
+    k = body_orchestrator(wf)
+    return str(wf[k].get("inputs", {}).get("part_labels", "")) if k is not None else ""
+
+
+def set_part_list(wf, text):
+    """Give the body pass the user's part list. An empty list leaves the
+    workflow's own. Returns True when it was set."""
+    k = body_orchestrator(wf)
+    if k is None or not (text or "").strip():
+        return False
+    wf[k].setdefault("inputs", {})["part_labels"] = text.strip() + "\n"
+    return True
+
+
+def safe_name(text, default="character"):
+    """A name fit for file names: letters, digits, dash and underscore."""
+    out = "".join(c if (c.isalnum() or c in "-_") else "_" for c in (text or "").strip()).strip("_")
+    return out or default
+
+
+def set_character(wf, name):
+    """Name the character on every orchestrator: its part files are
+    <name>_<part>.png."""
+    for n in wf.values():
+        if isinstance(n, dict) and n.get("class_type") == ORCHESTRATOR:
+            n.setdefault("inputs", {})["character_name"] = safe_name(name)
+
+
+def keep_upstream(wf, key):
+    """Only the node `key` and what feeds it: the split alone, without the
+    face, the fill and the previews, for a part list check."""
+    keep, todo = set(), [str(key)]
+    while todo:
+        k = todo.pop()
+        if k in keep or k not in wf:
+            continue
+        keep.add(k)
+        for v in (wf[k].get("inputs") or {}).values():
+            if _is_link(v, wf):
+                todo.append(str(v[0]))
+    return {k: n for k, n in wf.items() if k in keep}
+
+
+def prepare(wf, image_ref, part_list_text, run_id, check_only=False, character=None):
+    """An API-format workflow made ready to queue: SAM 3 only, alpha cutouts,
+    the user's part list, the run id, the uploaded picture, and the
+    character's name when one is given. check_only keeps
+    the body split alone. Returns (workflow, {"body", "face"}): each pass's
+    folder relative to ComfyUI's output folder ("face" None when there is no
+    facial pass in what is queued)."""
+    wf, _ = sanitize_workflow(wf)
+    force_alpha_output(wf)
+    body = body_orchestrator(wf)
+    if body is None:
+        raise RuntimeError("The workflow has no body split (an Auto-Split Orchestrator that is "
+                           "not fed a head crop). Is it the AutoSplit Rig workflow, in API format?")
+    set_part_list(wf, part_list_text)
+    if character:
+        set_character(wf, character)
+    stamp_run_id(wf, run_id)
+    if check_only:
+        wf = keep_upstream(wf, body)
+    if inject_input_image(wf, image_ref) == 0:
+        raise RuntimeError("No LoadImage node in the workflow - is it API format?")
+    folders = {"body": os.path.join(wf[body]["inputs"].get("output_directory", ""), run_id), "face": None}
+    for k, n in wf.items():
+        if n.get("class_type") == ORCHESTRATOR and k != body:
+            folders["face"] = os.path.join(n["inputs"].get("output_directory", ""), run_id)
+    return wf, folders
+
+
+def _abs(output_dir, folder):
+    return folder if (folder and os.path.isabs(folder)) else os.path.join(output_dir or "", folder or "")
+
+
+def _ui(entry, key):
+    """Every item an output node reported under `key` in a history entry."""
+    out = []
+    for node_out in (entry.get("outputs") or {}).values():
+        for item in (node_out or {}).get(key, []) or []:
+            if isinstance(item, dict):
+                out.append(item)
+    return out
+
+
+def read_check(folder):
+    """The part list check a split saved beside its parts
+    (<pass>/check/part_list_check.json), or None when there is none (an older
+    node). Rows that found something get "_path" (their part's PNG); the
+    left-over, when there is one, gets "_path" too."""
+    path = os.path.join(folder, "check", "part_list_check.json")
+    try:
+        rec = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        return None
+    for r in rec.get("rows", []):
+        r["_path"] = os.path.join(folder, r["file"]) if r.get("file") else None
+    lo = rec.get("left_over")
+    if lo and lo.get("file"):
+        lo["_path"] = os.path.join(folder, *lo["file"].split("/"))
+    rec["_folder"] = folder
+    return rec
+
+
+def check_summary(rec):
+    """(lines that need a look, lines in all, share nobody found)."""
+    rows = (rec or {}).get("rows", [])
+    lo = (rec or {}).get("left_over") or {}
+    return sum(1 for r in rows if r.get("status") != "ok"), len(rows), float(lo.get("share") or 0.0)
+
+
+def run_check(comfy_url, workflow_api_path, image_path, part_list_text, output_dir,
+              progress=None, timeout_s=600, run_id=None, character=None):
+    """The body split alone with this part list. Returns the check
+    (read_check) with "run_id" added; raises when the node saved none."""
+    def say(m):
+        if progress:
+            progress(m)
+
+    wf = json.load(open(workflow_api_path, encoding="utf-8"))
+    run_id = run_id or new_run_id()
+    ref = upload_image(comfy_url, image_path)
+    say("uploaded %s" % os.path.basename(image_path))
+    wf, folders = prepare(wf, ref, part_list_text, run_id, check_only=True, character=character)
+    entry = queue_and_wait(comfy_url, wf, progress=progress, timeout_s=timeout_s, label="split")
+    folder = None
+    for p in _ui(entry, "autosplit"):
+        if p.get("pass") != "facial" and p.get("folder"):
+            folder = _abs(output_dir, p["folder"])
+    folder = folder or _abs(output_dir, folders["body"])
+    rec = read_check(folder)
+    if rec is None:
+        raise RuntimeError("The split ran but saved no part list check in\n  %s\n"
+                           "Update the AutoSplit node and restart ComfyUI." % folder)
+    rec["run_id"] = run_id
+    return rec
+
+
+def new_edits(work, seen):
+    """Names of the edits the fill has drawn since the last look (it saves
+    <name>_edit.png in its work folder as each one is made)."""
+    try:
+        names = sorted(f[:-len("_edit.png")] for f in os.listdir(work) if f.endswith("_edit.png"))
+    except OSError:
+        return []
+    fresh = [n for n in names if n not in seen]
+    seen.update(fresh)
+    return fresh
+
+
+def run_rig(comfy_url, workflow_api_path, image_path, part_list_text, output_dir,
+            progress=None, timeout_s=3600, run_id=None, character=None):
+    """The whole workflow: split, face, fill. Returns
+    {"run_id", "passes": [{"folder", "pass"}], "face_rig": bool, "check"}:
+    "passes" are the FILLED body and, when a face rig was built, its parts;
+    "check" is the body pass's part list check (None from an older node)."""
+    def say(m):
+        if progress:
+            progress(m)
+
+    wf = json.load(open(workflow_api_path, encoding="utf-8"))
+    if not any(isinstance(n, dict) and n.get("class_type") == FILL for n in wf.values()):
+        raise RuntimeError("The workflow has no fill node (%s). Use 2D_Character_AutoSplit_Rig.json." % FILL)
+    run_id = run_id or new_run_id()
+    ref = upload_image(comfy_url, image_path)
+    say("uploaded %s" % os.path.basename(image_path))
+    wf, folders = prepare(wf, ref, part_list_text, run_id, character=character)
+    body = _abs(output_dir, folders["body"])
+    seen = set()
+
+    def tick(elapsed):
+        for name in new_edits(body + "_fill", seen):
+            say("  edit drawn: %s (%.0fs)" % (name.replace("_", " "), elapsed))
+
+    entry = queue_and_wait(comfy_url, wf, progress=progress, timeout_s=timeout_s,
+                           label="split and fill", tick=tick)
+    for p in _ui(entry, "autosplit"):
+        if p.get("pass") != "facial" and p.get("folder"):
+            body = _abs(output_dir, p["folder"])
+    fill = (_ui(entry, "autosplit_fill") or [None])[-1]
+    if fill and fill.get("folder"):
+        filled = _abs(output_dir, fill["folder"])
+        face = _abs(output_dir, fill["face"]) if fill.get("face") and fill.get("face_rig") else None
+    else:   # an older node: the folders follow from the run id
+        filled = body + "_filled"
+        face = _abs(output_dir, folders["face"]) + "_filled" if folders["face"] else None
+        if face and not os.path.isfile(os.path.join(face, "parts_metadata.json")):
+            face = None
+    if not os.path.isfile(os.path.join(filled, "parts_metadata.json")):
+        raise RuntimeError("The run finished but no filled parts were found in\n  %s" % filled)
+    passes = [{"folder": filled, "pass": "body"}]
+    if face:
+        passes.append({"folder": face, "pass": "facial"})
+    return {"prompt_id": entry.get("_prompt_id"), "run_id": run_id, "passes": passes,
+            "face_rig": bool(face), "check": read_check(body)}
+
+
 def run_split(comfy_url, workflow_api_path, image_path, progress=None, timeout_s=1200,
               run_id=None):
     """Upload image, run the SAM3 AutoSplit workflow, wait for completion.
@@ -208,9 +441,10 @@ def run_split(comfy_url, workflow_api_path, image_path, progress=None, timeout_s
     raise TimeoutError("Split timed out after %ds." % timeout_s)
 
 
-def queue_and_wait(comfy_url, wf, progress=None, timeout_s=1800, label="workflow"):
+def queue_and_wait(comfy_url, wf, progress=None, timeout_s=1800, label="workflow", tick=None):
     """Queue an API-format workflow and wait for it. Returns the history
-    entry; raises with ComfyUI's own error message if it fails."""
+    entry; raises with ComfyUI's own error message if it fails. tick(elapsed)
+    is called about once a second while it runs."""
     def say(m):
         if progress:
             progress(m)
@@ -228,9 +462,20 @@ def queue_and_wait(comfy_url, wf, progress=None, timeout_s=1800, label="workflow
                 detail = msgs[0][1].get("exception_message", "") if msgs else ""
                 raise RuntimeError("%s failed: %s" % (label, detail or "see ComfyUI console"))
             if st.get("completed") or entry.get("outputs"):
+                if tick:
+                    try:
+                        tick(time.time() - start)
+                    except Exception:
+                        pass
                 say("%s finished in %.0fs" % (label, time.time() - start))
+                entry["_prompt_id"] = pid
                 return entry
         elapsed = time.time() - start
+        if tick:
+            try:
+                tick(elapsed)
+            except Exception:
+                pass
         if elapsed - last_tick >= 10:
             last_tick = elapsed
             say("...%s running (%.0fs)" % (label, elapsed))
@@ -269,8 +514,10 @@ def read_parts(output_dir, subdirs=None, passes=None):
         facial = (pass_name == "facial" or (isinstance(data, dict) and data.get("pass") == "facial")
                   or "facial" in os.path.basename(os.path.dirname(meta)).lower()
                   or "facial" in d.lower())
+        # a face rig is written at the picture's own scale: no head-crop transform
+        rigged = isinstance(data, dict) and bool(data.get("face_rig"))
         transform = read_head_transform(output_dir, d, data if isinstance(data, dict) else None) \
-            if facial else {"x_min": 0, "y_min": 0, "scale": 1.0}
+            if facial and not rigged else {"x_min": 0, "y_min": 0, "scale": 1.0}
         for p in parts:
             fpath = os.path.join(d, p.get("file", ""))
             if os.path.exists(fpath):

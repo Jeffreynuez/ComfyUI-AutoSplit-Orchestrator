@@ -1370,6 +1370,33 @@ class AutoSplitOrchestratorSAM3:
                     it["name"], it["score"],
                     (" lr=%s" % it["lr_source"]) if it["lr_source"] else "", flag_txt))
 
+        # the part list, checked: what every line found, on one sheet, as text
+        # in the report, and as data beside the parts for a program to read
+        check, check_lines, check_path = None, [], None
+        if list_check:      # not for the fill's own re-splits of an edit: nobody reads a sheet of those
+            try:
+                figure = core_rigfill.picture_silhouette(rgb)
+                rws = core_listcheck.rows(items, int(figure.sum()))
+                sheet, left_over = core_listcheck.sheet(rgb, rws, figure, left_over=transform is None)
+                check_lines = [""] + core_listcheck.report(rws, left_over)
+                check = torch.from_numpy(np.asarray(sheet).astype(np.float32) / 255.0)[None]
+                nobody = core_listcheck.unfound(rws, figure)[0] if transform is None else None
+                rec, crop = core_listcheck.record(
+                    rws, nobody, left_over,
+                    {e["tag"]: {"file": e["file"], "xyxy_full": e["xyxy_full"]} for e in metadata_entries})
+                rec.update({"pass": pass_name, "run_id": run_id or None, "character": character_name,
+                            "image_size": [int(W_img), int(H_img)]})
+                os.makedirs(os.path.join(output_dir, "check"), exist_ok=True)
+                if crop is not None:
+                    from PIL import Image as PILImage
+                    PILImage.fromarray(crop, "RGBA").save(os.path.join(output_dir, "check", "no_label.png"))
+                check_path = os.path.join(output_dir, "check", "part_list_check.json")
+                with open(check_path, "w", encoding="utf-8") as f:
+                    json.dump(rec, f, indent=2)
+            except Exception as e:
+                print("[AutoSplit-SAM3] part list check failed: %s" % e)
+                check_path = None
+
         if write_metadata_sidecar and metadata_entries:
             metadata_entries.sort(key=lambda e: e["z_order"])
             sidecar_path = os.path.join(output_dir, "parts_metadata.json")
@@ -1402,18 +1429,7 @@ class AutoSplitOrchestratorSAM3:
         else:
             sidecar_path = None
         pbar.update(1)
-
-        # the part list, checked: what every line found, on one sheet
-        check = None
-        if list_check:      # not for the fill's own re-splits of an edit: nobody reads a sheet of those
-            try:
-                figure = core_rigfill.picture_silhouette(rgb)
-                rws = core_listcheck.rows(items, int(figure.sum()))
-                sheet, left_over = core_listcheck.sheet(rgb, rws, figure, left_over=transform is None)
-                report_lines += [""] + core_listcheck.report(rws, left_over)
-                check = torch.from_numpy(np.asarray(sheet).astype(np.float32) / 255.0)[None]
-            except Exception as e:
-                print("[AutoSplit-SAM3] part list check failed: %s" % e)
+        report_lines += check_lines
 
         report_lines += ["", "=" * 50, "SUMMARY:",
                          "  Saved: %d parts" % saved_count,
@@ -1425,7 +1441,8 @@ class AutoSplitOrchestratorSAM3:
 
         preview = self._build_preview_grid(preview_crops) if preview_crops else image
         return {"ui": {"autosplit": [{"metadata": sidecar_path, "folder": output_dir,
-                                      "pass": pass_name, "run_id": run_id or None}]},
+                                      "pass": pass_name, "run_id": run_id or None,
+                                      "check": check_path}]},
                 "result": (report, preview, check if check is not None else preview)}
 
 

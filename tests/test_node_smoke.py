@@ -188,6 +188,18 @@ def test_group_line_makes_one_part_from_several_labels():
     assert "group pieces: 5 mask(s) saved" in report
     # the part list check: a verdict per line in the report, and the sheet as a third output
     assert "PART LIST CHECK" in report and "low  waist wrap" in report and check.shape[0] == 1 and check.shape[3] == 3
+    # and as data beside the parts, for a program to read (the Krita plugin lights up a line's find)
+    ui = result["ui"]["autosplit"][0]
+    rec = json.load(open(ui["check"]))
+    assert os.path.dirname(ui["check"]) == os.path.join(ui["folder"], "check") and rec["pass"] == "body"
+    rows = {r["label"]: r for r in rec["rows"]}
+    assert rows["waist wrap"]["status"] == "low" and rows["torso"]["status"] == "ok", rows
+    assert all(os.path.isfile(os.path.join(ui["folder"], r["file"])) and len(r["xyxy_full"]) == 4 for r in rec["rows"] if r["file"])
+    lo = rec["left_over"]
+    if lo:      # what no line found, as a mask cropped to its box
+        im = Image.open(os.path.join(ui["folder"], lo["file"]))
+        assert im.mode == "RGBA" and im.size == (lo["xyxy_full"][2] - lo["xyxy_full"][0], lo["xyxy_full"][3] - lo["xyxy_full"][1])
+        assert 0 < lo["share"] < 1 and np.asarray(im)[..., 3].max() == 255
     tags = {p["tag"]: p for p in meta["parts"]}
     assert set(tags) == {"head", "hair_back", "torso", "waist wrap"}, list(tags)
     ww = tags["waist wrap"]
