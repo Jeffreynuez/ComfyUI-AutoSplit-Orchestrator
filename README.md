@@ -60,6 +60,7 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 | `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with **Split Character**, **Export to Spine** and **Generate Skin**. Standard library only, so it runs in Krita's bundled Python with nothing to install. |
 | `krita_plugin/autosplit_studio/comfy_client.py` | The ComfyUI client every entry point shares: upload, queue with a run id, wait, read the run's metadata, place parts, order them. |
 | `2D_Character_AutoSplit_SAM3.json` | The ComfyUI workflow in API format. |
+| `2D_Character_AutoSplit_Rig.json` | The whole process in one workflow (API format): body split, head crop, facial split with the face-rig list, hidden-area fill and face rig. Its body list is a starter: the body's own parts, with a line to add for each thing the character wears. |
 | `comfy_autosplit_test.py` | Runs a split from a terminal, without Krita. |
 | `spine_export.py` | Writes a Spine project from a run (`--run-id`, or `--body` / `--face` folders). |
 | `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`) or from a Spine rig (`spine_pose.js`, `gt_from_spine.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), the rest-pose check (`rest_check.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |

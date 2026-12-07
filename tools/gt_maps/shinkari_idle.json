@@ -1,0 +1,76 @@
+{
+ "_about": "Maps AutoSplit part tags to layer names in the hand-cut Shin'Kari Clubber PSD (group 'Idle', the front view), made by tools/gt_from_psd.py. Names only, no artwork. The rig has no separate feet (they are the legs' own) and no face features in this view; the head is the head, jaw, markings and mane. Regexes match the whole layer name, case-insensitively. Written on 7 Dec 2026 for a run made without looking at the rig: the part list came from the picture alone.",
+ "aliases": {
+  "left foot": "left leg",
+  "right foot": "right leg"
+ },
+ "parts": {
+  "head": [
+   "head",
+   "jaw",
+   "head marks",
+   "hair_a",
+   "stripes behind head"
+  ],
+  "torso": [
+   "torso"
+  ],
+  "left arm": [
+   "leftarm"
+  ],
+  "right arm": [
+   "rightarm",
+   "rightarm fur"
+  ],
+  "left hand": [
+   "lefthand"
+  ],
+  "right hand": [
+   "righthand"
+  ],
+  "left leg": [
+   "l leg"
+  ],
+  "right leg": [
+   "rightleg"
+  ],
+  "loincloth": [
+   "loincloth"
+  ],
+  "belt": [
+   "belt",
+   "skull",
+   "skullstraps",
+   "beltstrap"
+  ],
+  "left thigh strap": [
+   "leftlegstrap"
+  ],
+  "right thigh strap": [
+   "rightlegstrap"
+  ],
+  "left knee wrap": [
+   "leftlegwrap",
+   "leftlegbone"
+  ],
+  "right knee wrap": [
+   "rightlegwrap",
+   "rightlegbone"
+  ],
+  "left wrist wrap": [
+   "leftarmwrap",
+   "leftarmbone"
+  ],
+  "right wrist wrap": [
+   "rightarmwrap"
+  ],
+  "left upper arm band": [
+   "leftarmupperstrap",
+   "leftupperarmbones"
+  ],
+  "right upper arm band": [
+   "rightupperarmstrap",
+   "rightupperarmbone"
+  ]
+ }
+}

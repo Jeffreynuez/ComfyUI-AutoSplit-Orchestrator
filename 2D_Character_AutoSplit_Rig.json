@@ -1,0 +1,277 @@
+{
+  "1": {
+    "inputs": {
+      "image": "character.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "3": {
+    "inputs": {
+      "images": [
+        "23",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Depth Map Preview"
+    }
+  },
+  "10": {
+    "inputs": {
+      "model": "sam3.pt",
+      "segmentor": "image",
+      "device": "cuda",
+      "precision": "fp32"
+    },
+    "class_type": "easy sam3ModelLoader",
+    "_meta": {
+      "title": "Load SAM3 Model"
+    }
+  },
+  "15": {
+    "inputs": {
+      "part_labels": "# One part per line: the body first, then one line for each thing the character wears.\n# A line \"name = a + b\" joins what the labels a and b find into one part; \" - c\" cuts c away.\nface\nhair\nneck\nleft arm\nright arm\nleft hand\nright hand\nleft leg\nright leg\nleft foot\nright foot\n# clothes, for example:\n# jacket\n# skirt\n# belt\n# left boot\n# right boot",
+      "character_name": "character",
+      "output_directory": "split_parts_sam3",
+      "padding": 20,
+      "confidence_threshold": 0.3,
+      "occlusion_threshold": 0.15,
+      "mask_expand_pixels": 15,
+      "mask_blur": 1,
+      "enable_inpainting": false,
+      "output_mode": "alpha_mask",
+      "background_color": "#ffffff",
+      "mask_output_mode": "none",
+      "auto_lr_split_parts": "",
+      "lr_convention": "anatomical",
+      "cluster_hair_front_back": true,
+      "passthrough_parts": "",
+      "write_metadata_sidecar": true,
+      "image": [
+        "1",
+        0
+      ],
+      "depth_map": [
+        "23",
+        0
+      ],
+      "sam3_model": [
+        "10",
+        0
+      ],
+      "depth_near": "bright",
+      "character_facing": "front",
+      "order_method": "evidence",
+      "run_id": ""
+    },
+    "class_type": "AutoSplitOrchestratorSAM3",
+    "_meta": {
+      "title": "Auto-Split Orchestrator (SAM3)"
+    }
+  },
+  "16": {
+    "inputs": {
+      "images": [
+        "15",
+        1
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Split Parts Preview Grid"
+    }
+  },
+  "17": {
+    "inputs": {
+      "anything": [
+        "15",
+        0
+      ]
+    },
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "Pipeline Report"
+    }
+  },
+  "23": {
+    "class_type": "DepthAnythingV2Preprocessor",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "ckpt_name": "depth_anything_v2_vitl.pth",
+      "resolution": 1024
+    },
+    "_meta": {
+      "title": "Depth (Depth Anything V2, near = bright)"
+    }
+  },
+  "24": {
+    "inputs": {
+      "crop_target": "head",
+      "scale_factor": 2,
+      "padding_pct": 0.25,
+      "confidence_threshold": 0.3,
+      "image": [
+        "1",
+        0
+      ],
+      "depth_map": [
+        "23",
+        0
+      ],
+      "sam3_model": [
+        "10",
+        0
+      ],
+      "run_id": "",
+      "output_directory": "split_parts_sam3_facial"
+    },
+    "class_type": "HeadCropUpscale",
+    "_meta": {
+      "title": "Head Crop + Upscale (Facial Detail)"
+    }
+  },
+  "25": {
+    "inputs": {
+      "images": [
+        "24",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Preview Image"
+    }
+  },
+  "26": {
+    "inputs": {
+      "part_labels": "left eye\nright eye\nleft eyeball = left white of the eye\nright eyeball = right white of the eye\nleft iris\nright iris\nleft upper eyelid\nright upper eyelid\nleft lower eyelid\nright lower eyelid\nleft eyebrow\nright eyebrow\nnose\nupper lips = upper lip\nlower lips = lower lip",
+      "character_name": "character",
+      "output_directory": "split_parts_sam3_facial",
+      "padding": 20,
+      "confidence_threshold": 0.15,
+      "occlusion_threshold": 0.2,
+      "mask_expand_pixels": 15,
+      "mask_blur": 1,
+      "enable_inpainting": false,
+      "output_mode": "alpha_mask",
+      "background_color": "#FFFFFF",
+      "mask_output_mode": "none",
+      "auto_lr_split_parts": "",
+      "lr_convention": "anatomical",
+      "cluster_hair_front_back": false,
+      "passthrough_parts": "",
+      "write_metadata_sidecar": true,
+      "image": [
+        "24",
+        0
+      ],
+      "depth_map": [
+        "24",
+        1
+      ],
+      "sam3_model": [
+        "10",
+        0
+      ],
+      "depth_near": "bright",
+      "character_facing": "front",
+      "order_method": "evidence",
+      "run_id": "",
+      "crop_transform": [
+        "24",
+        2
+      ]
+    },
+    "class_type": "AutoSplitOrchestratorSAM3",
+    "_meta": {
+      "title": "Auto-Split Orchestrator (SAM3)"
+    }
+  },
+  "27": {
+    "inputs": {
+      "images": [
+        "26",
+        1
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Preview Image"
+    }
+  },
+  "28": {
+    "inputs": {
+      "anything": [
+        "26",
+        0
+      ]
+    },
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "Show Any"
+    }
+  },
+  "30": {
+    "class_type": "AutoSplitFillKlein",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "depth_map": [
+        "23",
+        0
+      ],
+      "sam3_model": [
+        "10",
+        0
+      ],
+      "body_report": [
+        "15",
+        0
+      ],
+      "face_report": [
+        "26",
+        0
+      ],
+      "edit_model": "FLUX 3 Klein",
+      "flux3_model": "flux3\\flux3-image-klein-int8-convrot.safetensors",
+      "flux3_text_encoder": "qwen3vl_4b_int8_convrot.safetensors",
+      "klein_4b": "Flux2\\flux-2-klein-4b-fp8.safetensors",
+      "klein_4b_text_encoder": "qwen_3_4b_fp8_mixed.safetensors",
+      "edit_vae": "Flux2\\flux2-vae.safetensors",
+      "base_layer": "",
+      "edit_seed": 7,
+      "steps": 0,
+      "megapixels": 1.5,
+      "retries": 1,
+      "build_torso": true,
+      "back_panels": "auto"
+    }
+  },
+  "31": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "30",
+        1
+      ]
+    }
+  },
+  "32": {
+    "class_type": "easy showAnything",
+    "inputs": {
+      "anything": [
+        "30",
+        0
+      ]
+    }
+  }
+}
