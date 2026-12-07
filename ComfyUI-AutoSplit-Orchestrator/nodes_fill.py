@@ -394,7 +394,8 @@ class AutoSplitFillKlein:
                         auto_lr_split_parts="", lr_convention=body_meta.get("lr_convention", "anatomical"),
                         cluster_hair_front_back=False, passthrough_parts="", write_metadata_sidecar=True,
                         run_id=name, depth_near=body_meta.get("depth_near", "bright"),
-                        character_facing=body_meta.get("character_facing", "front"), order_method="evidence")
+                        character_facing=body_meta.get("character_facing", "front"), order_method="evidence",
+                        list_check=False)
                     shapes = peel_shapes(run_folder, W, H)
                 except Exception as e:  # a split that fails is an edit that showed nothing
                     log("%-22s the split of this edit failed (%s)" % (name, e))

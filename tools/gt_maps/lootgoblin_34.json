@@ -1,0 +1,108 @@
+{
+ "_about": "Maps AutoSplit part tags to layer names in the hand-cut Loot goblin rig (Loot_Goblin-Fin.psd, group '3/4 view', made by tools/gt_from_psd.py --group \"3/4 view\" --crop 150). Names only, no artwork. This PSD names its sides as the VIEWER sees them (its 'L hand' is on the left of the picture), so every left tag here points at an 'R' layer and the other way round: AutoSplit names the character's own sides. The head is the rig's fifteen head pieces together (jaw, snout, eyes, lids, teeth, the mouth's inside): a beast's face that the face rig does not read. The leaf cloak is the rig's wing suit (back, shoulders, both arm pieces) with its twigs. 'torso jewelry' is a part of the rig the first part list had no line for. Regexes match the whole layer name, case-insensitively. Written on 7 Dec 2026 for a run whose part list came from the picture alone. The aliases are the second list's words for the same parts (after one look at the part list check).",
+ "aliases": {
+  "hair_front": "hair",
+  "hair_back": "hair",
+  "fur anklet": "left ankle band",
+  "bead anklet": "right ankle band",
+  "leaf cloak back": "leaf cloak"
+ },
+ "parts": {
+  "head": [
+   "head 3 copy \\d+",
+   "layer 154"
+  ],
+  "left ear": [
+   "r ear 3"
+  ],
+  "right ear": [
+   "l ear 3"
+  ],
+  "hair": [
+   "hair 3"
+  ],
+  "hair sticks": [
+   "chop sticks 3"
+  ],
+  "earrings": [
+   "earings 3"
+  ],
+  "neck": [
+   "neck 3"
+  ],
+  "torso": [
+   "torso 3"
+  ],
+  "left arm": [
+   "r upper arm 3",
+   "r lower arm 3"
+  ],
+  "right arm": [
+   "l upper arm 3",
+   "l lower arm 3"
+  ],
+  "left hand": [
+   "r hand 3"
+  ],
+  "right hand": [
+   "l hand 3",
+   "l hand fingers 3"
+  ],
+  "left leg": [
+   "r upper leg 3",
+   "r lower leg 3"
+  ],
+  "right leg": [
+   "l upper leg 3",
+   "l lower leg 3"
+  ],
+  "left foot": [
+   "r foot 3"
+  ],
+  "right foot": [
+   "l foot 3"
+  ],
+  "leaf cloak": [
+   "wing suit back 3.*",
+   "suit back",
+   "r arm suit",
+   "l arm suit",
+   "wing suit shoulders 3.*",
+   "twigs 3.*"
+  ],
+  "backpack": [
+   "backpack 3",
+   "backpack jewelry 3",
+   "backpack straps 3.*"
+  ],
+  "bead necklace": [
+   "bead necklace 3"
+  ],
+  "bird skull pendant": [
+   "bird necklace 3"
+  ],
+  "shorts": [
+   "torso straps 3",
+   "l leg straps 3",
+   "r leg straps 3"
+  ],
+  "torso jewelry": [
+   "torso jewelry 3"
+  ],
+  "left ankle band": [
+   "bone anklet 3"
+  ],
+  "right ankle band": [
+   "bead anklet 3",
+   "l ankle straps 3"
+  ],
+  "wrist band": [
+   "wrist band 3"
+  ],
+  "weapon": [
+   "handle 3",
+   "barrel 3",
+   "hook 3"
+  ]
+ }
+}

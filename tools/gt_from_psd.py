@@ -24,8 +24,13 @@ Usage:
 
 The group may be hidden in the PSD (a turnaround shows one view at a time);
 it is shown while rendering.
+
+A PSD that keeps two views as loose layers on one wide canvas:
+    python tools/gt_from_psd.py Shiloh.psd --group / --skip "* side*" \
+        --crop 150 --out ".../ground_truth/shiloh_34"
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -75,7 +80,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("psd")
-    ap.add_argument("--group", required=True, help="view group name, e.g. FA")
+    ap.add_argument("--group", required=True, help="view group name, e.g. FA; \"/\" for the PSD's top level")
+    ap.add_argument("--skip", nargs="*", default=[],
+                    help="layer names to leave out (wildcards), e.g. \"* Side*\" for a PSD that keeps "
+                         "two views as loose layers")
+    ap.add_argument("--crop", type=int, default=None, metavar="MARGIN",
+                    help="crop the canvas to the view plus this margin in pixels, for a PSD that holds "
+                         "several views side by side on one wide canvas")
     ap.add_argument("--out", required=True)
     ap.add_argument("--background", default="#FFFFFF",
                     help="flat background for composite_flat.png")
@@ -84,7 +95,10 @@ def main():
     from psd_tools import PSDImage
 
     psd = PSDImage.open(args.psd)
-    group = find_group(psd, args.group)
+    group = psd if args.group.strip() in ("/", ".") else find_group(psd, args.group)
+
+    def skipped(layer):
+        return any(fnmatch.fnmatch(clean_name(layer.name).lower(), q.lower()) for q in args.skip)
     W, H = psd.width, psd.height
     os.makedirs(os.path.join(args.out, "layers"), exist_ok=True)
 
@@ -98,7 +112,7 @@ def main():
         keep.add(id(d))
     saved = {}
     for layer in psd.descendants():
-        if id(layer) not in keep and layer.visible:
+        if (id(layer) not in keep or skipped(layer)) and layer.visible:
             saved[id(layer)] = layer
             layer.visible = False
     # a view group may be hidden in the PSD (turnarounds show one view at a
@@ -118,6 +132,12 @@ def main():
         canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         canvas.paste(comp, (0, 0))
         comp = canvas
+    ox = oy = 0
+    box = comp.getbbox() if args.crop is not None else None
+    if box:
+        ox, oy = max(0, box[0] - args.crop), max(0, box[1] - args.crop)
+        comp = comp.crop((ox, oy, min(W, box[2] + args.crop), min(H, box[3] + args.crop)))
+        W, H = comp.size
     comp.save(os.path.join(args.out, "composite.png"))
 
     bg = args.background.lstrip("#")
@@ -127,7 +147,7 @@ def main():
     flat.convert("RGB").save(os.path.join(args.out, "composite_flat.png"))
 
     layers = []
-    for idx, layer in enumerate(pixel_layers(group)):
+    for idx, layer in enumerate([q for q in pixel_layers(group) if not skipped(q)]):
         img = layer.composite(force=True)
         if img is None:
             continue
@@ -145,7 +165,7 @@ def main():
             "name": name,
             "slug": slug,
             "file": "layers/" + fn,
-            "bbox": [int(x0), int(y0), int(x0 + img.width), int(y0 + img.height)],
+            "bbox": [int(x0 - ox), int(y0 - oy), int(x0 - ox + img.width), int(y0 - oy + img.height)],
             "blend_mode": str(getattr(layer, "blend_mode", "")).split(".")[-1].lower(),
             "opacity": int(getattr(layer, "opacity", 255)),
             "is_overlay": any(w in name.lower() + " " for w in OVERLAY_WORDS),
@@ -158,6 +178,7 @@ def main():
         "source": os.path.basename(args.psd),
         "group": clean_name(group.name),
         "canvas": [W, H],
+        "crop_offset": [int(ox), int(oy)],
         "background": "#" + bg.upper(),
         "draw_order": "index 0 is back-most; higher index draws in front",
         "lr_convention": "anatomical (as named by the rigger)",

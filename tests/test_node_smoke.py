@@ -128,7 +128,7 @@ def test_orchestrator_end_to_end():
         model, "face\nhair\ntorso\nsash\nbelt\ncape\nleft eye\nright eye\nhands", "fake", "smoke",
         padding=4, confidence_threshold=0.3, occlusion_threshold=0.15, mask_expand_pixels=4,
         output_mode="alpha_mask", run_id="run1", depth_near="bright")
-    report, _ = result["result"]
+    report, _, check = result["result"]
     meta_path = result["ui"]["autosplit"][0]["metadata"]
     meta = json.load(open(meta_path))
     tags = {p["tag"]: p for p in meta["parts"]}
@@ -178,7 +178,7 @@ def test_group_line_makes_one_part_from_several_labels():
         model, "hair\ntorso\nhead = face + hair_front - eye\nwaist wrap = sash + belt + buckle", "fake", "smoke",
         padding=4, confidence_threshold=0.3, occlusion_threshold=0.15, mask_expand_pixels=4,
         output_mode="alpha_mask", run_id="run2", depth_near="bright", save_group_pieces=True)
-    report, _ = result["result"]
+    report, _, check = result["result"]
     meta = json.load(open(result["ui"]["autosplit"][0]["metadata"]))
     # on request, what every label of a group line found on its own, next to the parts
     from PIL import Image
@@ -186,6 +186,8 @@ def test_group_line_makes_one_part_from_several_labels():
     assert sorted(os.listdir(pieces)) == ["belt.png", "eye.png", "face.png", "hair_front.png", "sash.png"], os.listdir(pieces)
     assert (np.asarray(Image.open(os.path.join(pieces, "sash.png"))) > 0).sum() == int(SASH.sum())
     assert "group pieces: 5 mask(s) saved" in report
+    # the part list check: a verdict per line in the report, and the sheet as a third output
+    assert "PART LIST CHECK" in report and "low  waist wrap" in report and check.shape[0] == 1 and check.shape[3] == 3
     tags = {p["tag"]: p for p in meta["parts"]}
     assert set(tags) == {"head", "hair_back", "torso", "waist wrap"}, list(tags)
     ww = tags["waist wrap"]

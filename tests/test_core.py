@@ -1856,6 +1856,63 @@ def test_a_facial_pass_is_written_again_as_a_face_rig_and_the_face_under_it_is_p
     assert res["differs_px"] == 0 and res["missing_px"] == 0, res
 
 
+def test_eye_marks_go_to_the_eye_they_lie_on_and_an_eye_that_is_not_one_is_not_rigged():
+    from autosplit_core import facerig
+    H, W = 100, 300
+    quiet = lambda s: None
+    left, right = rect(H, W, 30, 60, 180, 240), rect(H, W, 30, 60, 60, 120)     # her left eye is on the viewer's right
+    lash, liner = rect(H, W, 26, 30, 60, 120), rect(H, W, 56, 60, 60, 120)      # two finds, both on the right eye
+    masks = {"left eye": left, "right eye": right, "left lower eyelid": lash, "right lower eyelid": liner,
+             "left eyeball": rect(H, W, 35, 55, 190, 230), "right eyeball": rect(H, W, 35, 55, 70, 110)}
+    out = facerig.sort_eyes(masks, log=quiet)
+    assert "left lower eyelid" not in out and (out["right lower eyelid"] == (lash | liner)).all()
+    assert (out["left eyeball"] == masks["left eyeball"]).all() and (out["right eye"] == right).all()
+    # one eye found twice is one eye, on the side of the head it lies on
+    twice = dict(masks, **{"left eye": right | lash})
+    one = facerig.sort_eyes(twice, centre_x=150, log=quiet)
+    assert "left eye" not in one and one["right eye"][28, 100] and "left eyeball" not in one
+    assert one["right eyeball"][45, 200] and one["right eyeball"][45, 90]              # (both whites are that eye's now)
+    assert "right eye" not in facerig.sort_eyes(twice, centre_x=20, log=quiet)
+    # an "eye" that is mostly something else is not read, and with no eye there is no face rig
+    rgb = np.full((H, W, 3), 120, np.uint8)
+    lines = []
+    beast = {"right eye": rect(H, W, 5, 95, 20, 220), "right eyeball": rect(H, W, 40, 50, 60, 80),
+             "right upper eyelid": rect(H, W, 36, 40, 60, 80), "nose": rect(H, W, 60, 90, 230, 280)}
+    assert facerig.build(beast, rgb, np.zeros((H, W), bool), log=lines.append) == []
+    assert any("not read" in ln for ln in lines) and any("no eye could be read" in ln for ln in lines)
+
+
+def test_the_part_list_check_says_what_every_line_found():
+    from autosplit_core import listcheck
+    H, W = 200, 200
+    figure = rect(H, W, 20, 180, 60, 140)
+    head, torso, pouch = rect(H, W, 20, 60, 80, 120), rect(H, W, 60, 120, 60, 140), rect(H, W, 100, 120, 60, 80)
+    items = [_item("head", head, 0.9), _item("torso", torso, 0.8), _item("shirt", torso, 0.7),
+             _item("belt", rect(H, W, 110, 120, 60, 140), 0.25, ["low_confidence"]), _item("loincloth", None, 0.0, ["not_detected"])]
+    rws = listcheck.rows(items, int(figure.sum()))
+    by = {r["label"]: r for r in rws}
+    assert [by[n]["status"] for n in ("head", "torso", "shirt", "belt", "loincloth")] == ["ok", "same", "same", "low", "none"]
+    assert "'shirt'" in by["torso"]["note"] and "another word" in by["loincloth"]["note"]
+    assert abs(by["head"]["share"] - head.sum() / figure.sum()) < 1e-6
+    rgb = np.full((H, W, 3), 200, np.uint8)
+    sheet, left = listcheck.sheet(rgb, rws, figure, cols=3, tile=100)
+    assert abs(left - (figure & ~head & ~torso).sum() / figure.sum()) < 1e-6      # the legs: no line for them yet
+    wide = (sheet.size[0] - 6) // 3 - 6                                           # tiles take the figure's shape:
+    assert 50 <= wide < 100 and sheet.size[0] == 3 * (wide + 6) + 6                 # a standing figure, narrow tiles
+    assert sheet.size[1] == 2 * (100 + 38 + 6) + 6                                  # five lines and the left-over tile
+    assert listcheck.sheet(rgb, rws, figure, tile=100)[0].size[1] == (100 + 38 + 6) + 6   # left to itself: all six in one row
+    text = "\n".join(listcheck.report(rws, left))
+    assert text.index("none loincloth") < text.index("ok   head") and "is in no part" in text and "4 of 5 lines need a look" in text
+    # a facial pass has no left-over tile: there it is the rest of the head
+    assert listcheck.sheet(rgb, rws[:1], figure, left_over=False)[1] == 0.0
+    assert "every line found its part" in listcheck.report(rws[:1], 0.0)[-1]
+    # an eye and its white share their pixels by design; two lids that found the same thing do not
+    eye = rect(H, W, 30, 40, 85, 100)
+    rws = listcheck.rows([_item("left eye", eye, 0.9), _item("left eyeball", eye, 0.9),
+                          _item("left upper eyelid", head, 0.5), _item("left lower eyelid", head, 0.4)], int(figure.sum()))
+    assert [r["status"] for r in rws] == ["ok", "ok", "same", "same"]
+
+
 def test_a_wash_goes_on_from_the_colours_round_a_hole_without_a_seam():
     H, W = 80, 120
     rgb = np.zeros((H, W, 3), np.uint8)

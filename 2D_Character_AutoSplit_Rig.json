@@ -273,5 +273,23 @@
         0
       ]
     }
+  },
+  "33": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "15",
+        2
+      ]
+    }
+  },
+  "34": {
+    "class_type": "PreviewImage",
+    "inputs": {
+      "images": [
+        "26",
+        2
+      ]
+    }
   }
 }

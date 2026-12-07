@@ -1,0 +1,142 @@
+{
+ "_about": "Maps AutoSplit part tags to layer names in the hand-cut Shiloh rig (Shiloh.psd, the 3/4 view: the loose layers without 'Side' in their name, made by tools/gt_from_psd.py --group / --skip \"* side*\" \"layer 5\" \"layer 6\" \"possible connection points\" --crop 150). Names only, no artwork. This PSD names its sides as the VIEWER sees them (its 'Left Arm' is on the left of the picture), so every left tag here points at a 'Right' layer and the other way round: AutoSplit names the character's own sides. The head's pieces are unnamed copies ('Torso copy N'); they were told apart by looking at them. The rig has no separate feet (they are the legs' own) and its neck is the torso's. 'straps' is a part of the rig the first part list had no line for. Regexes match the whole layer name, case-insensitively. Written on 7 Dec 2026 for a run whose part list came from the picture alone. The aliases are the second list's words for the same parts (after one look at the part list check).",
+ "aliases": {
+  "left foot": "left leg",
+  "right foot": "right leg",
+  "neck": "torso",
+  "left red arm band": "left upper arm band",
+  "right red arm band": "right upper arm band",
+  "left forearm guard": "left arm guard",
+  "right forearm guard": "right arm guard",
+  "white chest wrap": "chest wrap",
+  "shoulder straps": "straps",
+  "skirt back": "skirt"
+ },
+ "parts": {
+  "face": [
+   "torso copy"
+  ],
+  "hair": [
+   "torso copy (2|3|4|5)"
+  ],
+  "hair_front": [
+   "torso copy 4"
+  ],
+  "hair_back": [
+   "torso copy (2|3|5)"
+  ],
+  "torso": [
+   "torso"
+  ],
+  "left arm": [
+   "right arm"
+  ],
+  "right arm": [
+   "left arm"
+  ],
+  "left hand": [
+   "right hand 3/4"
+  ],
+  "right hand": [
+   "left hand 3/4"
+  ],
+  "left leg": [
+   "right leg"
+  ],
+  "right leg": [
+   "left leg"
+  ],
+  "chest armor": [
+   "chestplate"
+  ],
+  "left shoulder armor": [
+   "right pauldron"
+  ],
+  "right shoulder armor": [
+   "left pauldron"
+  ],
+  "left upper arm band": [
+   "upper right arm wrap"
+  ],
+  "right upper arm band": [
+   "upper left arm wrap"
+  ],
+  "left arm guard": [
+   "right lower arm wrap"
+  ],
+  "right arm guard": [
+   "left lower arm wrap"
+  ],
+  "chest wrap": [
+   "undershirt"
+  ],
+  "straps": [
+   "straps"
+  ],
+  "belt": [
+   "belt"
+  ],
+  "red sash": [
+   "red cloth"
+  ],
+  "white cloth": [
+   "white cloth"
+  ],
+  "skirt": [
+   "skirt"
+  ],
+  "left shin guard": [
+   "right leg wrap copy",
+   "layer 3"
+  ],
+  "right shin guard": [
+   "left leg wrap copy",
+   "layer 4"
+  ],
+  "left sandal": [
+   "right leg wrap"
+  ],
+  "right sandal": [
+   "left leg wrap"
+  ],
+  "nose": [
+   "torso copy 7"
+  ],
+  "upper lips": [
+   "torso copy 8"
+  ],
+  "lower lips": [
+   "torso copy 6"
+  ],
+  "left eyeball": [
+   "torso copy 13"
+  ],
+  "left iris": [
+   "torso copy 18"
+  ],
+  "left lower eyelid": [
+   "torso copy 17"
+  ],
+  "left upper eyelid": [
+   "torso copy 19"
+  ],
+  "left eyebrow": [
+   "torso copy 12"
+  ],
+  "right eyeball": [
+   "torso copy 9"
+  ],
+  "right iris": [
+   "torso copy 15"
+  ],
+  "right lower eyelid": [
+   "torso copy 14"
+  ],
+  "right upper eyelid": [
+   "torso copy 16"
+  ],
+  "right eyebrow": [
+   "torso copy 10"
+  ]
+ }
+}

@@ -58,6 +58,9 @@ NOSE_SKIN = 0.06       # the nose carries solid skin this share of its width rou
 NOSE_SOFT = 0.12       # ... and fades out over this much more
 IRIS_CORE = 0.3        # what is left of an eye is the iris where a ball of this share of its thickness fits
 EDGE = 1.3           # a mark takes this many pixels of its own edge with it (px at 3200): they are half mark
+EYE_SAME = 0.3         # two eye finds that share this much (IoU) are one eye found twice
+EYE_WHITE = 0.15       # an eye is read when its white and iris are at least this share of it; less, and the
+                       # "eye" is something else (the markings round a beast's eye) and is left as it was found
 TEETH = (244, 242, 238)
 PARTS = ("eyeball", "iris", "lower eyelid", "upper eyelid")     # back to front
 
@@ -107,6 +110,58 @@ def _grown(mark, skin, px_):
         return mark
     k = 2 * int(px_) + 1
     return mark | (cv2.dilate(mark.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool) & skin)
+
+
+def sort_eyes(masks, centre_x=None, log=print):
+    """`masks` with every eye mark on the eye it lies on.
+
+    A text prompt with "left" or "right" in it finds eyes well and sides
+    badly: both "lower eyelid" finds may lie on one eye, and "left eye" and
+    "right eye" may be one eye found twice. So the two eye masks say where
+    the eyes are, and each piece of a white, an iris or a lid goes to the
+    eye it is nearer to. One eye found twice is one eye: the character's
+    right when it lies on the viewer's left of `centre_x` (the middle of the
+    head), else its left."""
+    eyes = {s: masks.get(s + " eye") for s in ("left", "right")}
+    have = [s for s in eyes if eyes[s] is not None and eyes[s].any()]
+    if len(have) < 2:
+        return masks
+    out = dict(masks)
+    a, b = eyes["left"], eyes["right"]
+    kinds = ("eyeball", "iris", "upper eyelid", "lower eyelid")
+    if (a & b).sum() >= EYE_SAME * (a | b).sum():
+        one = a | b
+        xs = np.nonzero(one)[1]
+        side = "right" if (centre_x is None or xs.mean() < centre_x) else "left"
+        other = "left" if side == "right" else "right"
+        log("face rig: the left and the right eye are one eye found twice; it is the %s eye" % side)
+        out[side + " eye"] = one
+        out.pop(other + " eye", None)
+        for k in kinds:
+            both = [masks[s + " " + k] for s in ("left", "right") if masks.get(s + " " + k) is not None]
+            out.pop(other + " " + k, None)
+            if both:
+                out[side + " " + k] = np.logical_or.reduce(both)
+        return out
+    da, db = _dist(a), _dist(b)
+    for k in kinds:
+        both = [masks[s + " " + k] for s in ("left", "right") if masks.get(s + " " + k) is not None]
+        if not both:
+            continue
+        n, lab = cv2.connectedComponents(np.logical_or.reduce(both).astype(np.uint8), connectivity=8)
+        new = {"left": np.zeros_like(a), "right": np.zeros_like(a)}
+        for j in range(1, n):
+            piece = lab == j
+            new["left" if da[piece].mean() <= db[piece].mean() else "right"] |= piece
+        for s in ("left", "right"):
+            was = masks.get(s + " " + k)
+            if was is not None and (new[s] ^ was).sum() > 0.2 * max(1, was.sum()):
+                log("face rig: the %s %s is what lies on the %s eye, not what its label found" % (s, k, s))
+            if new[s].any():
+                out[s + " " + k] = new[s]
+            else:
+                out.pop(s + " " + k, None)
+    return out
 
 
 def iris_of(eye, white, upper, lower, hint=None):
@@ -286,6 +341,10 @@ def build(masks, rgb, skin, log=print):
         if white is None or not white.any():
             continue
         eye = masks.get(side + " eye")
+        if eye is not None and eye.any() and (white & eye).sum() < EYE_WHITE * eye.sum():
+            log("face rig: the %s eye is not read (its white is %d%% of what the eye label found): left as it was found" % (
+                side, round(100.0 * (white & eye).sum() / eye.sum())))
+            continue
         got = eye_parts(rgb, eye if eye is not None else white, white, masks.get(side + " upper eyelid"),
                         masks.get(side + " lower eyelid"), skin, masks.get(side + " iris"))
         for name, v in got.items():
@@ -293,6 +352,9 @@ def build(masks, rgb, skin, log=print):
         if "iris" not in got:
             log("face rig: no iris could be told from the %s eye" % side)
     edge = max(1, int(round(EDGE * max(H, W) / 3200.0)))
+    if not any(k.endswith(" eyeball") for k in made):
+        log("face rig: no eye could be read, so the facial pass stays as it is")
+        return []
     nose = masks.get("nose")
     if nose is not None and nose.any():
         size = rigfill.thickness(nose)
@@ -340,6 +402,7 @@ def rig_pass(face_run, body_run, rgb, out, log=print):
     for m in masks.values():
         feats |= m
     skin = head & ~feats
+    masks = sort_eyes(masks, float(np.nonzero(head)[1].mean()) if head.any() else None, log)
     made = build(masks, rgb, skin, log)
     if not made:
         return []

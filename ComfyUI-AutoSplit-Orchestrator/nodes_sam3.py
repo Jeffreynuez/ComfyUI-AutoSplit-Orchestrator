@@ -25,11 +25,15 @@ try:
     from .autosplit_core import ordering as core_ordering
     from .autosplit_core import sides as core_sides
     from .autosplit_core import labels as core_labels
+    from .autosplit_core import listcheck as core_listcheck
+    from .autosplit_core import rigfill as core_rigfill
 except ImportError:  # imported outside the package (tests, tools)
     from autosplit_core import masks as core_masks
     from autosplit_core import ordering as core_ordering
     from autosplit_core import sides as core_sides
     from autosplit_core import labels as core_labels
+    from autosplit_core import listcheck as core_listcheck
+    from autosplit_core import rigfill as core_rigfill
 
 
 class AutoSplitOrchestratorSAM3:
@@ -173,8 +177,8 @@ class AutoSplitOrchestratorSAM3:
             }
         }
 
-    RETURN_TYPES = ("STRING", "IMAGE",)
-    RETURN_NAMES = ("report", "preview_grid",)
+    RETURN_TYPES = ("STRING", "IMAGE", "IMAGE",)
+    RETURN_NAMES = ("report", "preview_grid", "part_list_check",)
     FUNCTION = "run_pipeline"
     CATEGORY = "2D Character Split"
     OUTPUT_NODE = True
@@ -1004,7 +1008,7 @@ class AutoSplitOrchestratorSAM3:
                      write_metadata_sidecar=True,
                      florence2_model=None, run_id="", depth_near="bright",
                      character_facing="front", order_method="evidence",
-                     crop_transform="", retry_confidence=0.2, save_group_pieces=False):
+                     crop_transform="", retry_confidence=0.2, save_group_pieces=False, list_check=True):
         """
         Phase 1    segment every label (SAM 3, all instances kept)
         Phase 1.5  name bilateral pairs from geometry, split hair by depth
@@ -1399,6 +1403,18 @@ class AutoSplitOrchestratorSAM3:
             sidecar_path = None
         pbar.update(1)
 
+        # the part list, checked: what every line found, on one sheet
+        check = None
+        if list_check:      # not for the fill's own re-splits of an edit: nobody reads a sheet of those
+            try:
+                figure = core_rigfill.picture_silhouette(rgb)
+                rws = core_listcheck.rows(items, int(figure.sum()))
+                sheet, left_over = core_listcheck.sheet(rgb, rws, figure, left_over=transform is None)
+                report_lines += [""] + core_listcheck.report(rws, left_over)
+                check = torch.from_numpy(np.asarray(sheet).astype(np.float32) / 255.0)[None]
+            except Exception as e:
+                print("[AutoSplit-SAM3] part list check failed: %s" % e)
+
         report_lines += ["", "=" * 50, "SUMMARY:",
                          "  Saved: %d parts" % saved_count,
                          "  Missing: %d (%s)" % (len(missing), ", ".join(missing) or "-"),
@@ -1410,7 +1426,7 @@ class AutoSplitOrchestratorSAM3:
         preview = self._build_preview_grid(preview_crops) if preview_crops else image
         return {"ui": {"autosplit": [{"metadata": sidecar_path, "folder": output_dir,
                                       "pass": pass_name, "run_id": run_id or None}]},
-                "result": (report, preview)}
+                "result": (report, preview, check if check is not None else preview)}
 
 
 # ----------------------------------------------------------
