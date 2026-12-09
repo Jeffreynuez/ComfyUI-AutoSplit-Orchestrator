@@ -284,6 +284,53 @@ def test_a_find_is_shown_as_a_hole_in_a_veil_with_a_ring_round_it():
     assert tuple(raw[55, 122]) == (110, 200, 70, 255) and tuple(raw[55, 130]) == (0, 0, 0, hl.VEIL)
 
 
+def test_an_empty_picture_is_told_apart_and_a_see_through_one_gets_a_plain_page():
+    if not HAVE_QT:
+        print("PyQt5 missing - skipped")
+        return
+    _app()
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autosplit_picture", os.path.join(PLUGIN, "autosplit_studio", "picture.py"))
+    pic = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pic)
+
+    def image(w, h, blocks=(), page=0):
+        """A w x h picture: `page` (0xAARRGGBB) with blocks ((x, y, w, h), 0xAARRGGBB) painted on it."""
+        img = QImage(w, h, QImage.Format_ARGB32)
+        img.fill(page)
+        for (x, y, bw, bh), argb in blocks:
+            for yy in range(y, y + bh):
+                for xx in range(x, x + bw):
+                    img.setPixel(xx, yy, argb)
+        return img
+
+    nothing = image(60, 40)                                         # what a document with every layer hidden exports
+    assert pic.look(nothing) == {"shown": 0, "see_through": True, "flat": True} and pic.empty(pic.look(nothing))
+    paper = image(60, 40, page=0xFFDCDCDC)                          # a background layer and nothing on it
+    assert pic.look(paper) == {"shown": 2400, "see_through": False, "flat": True} and pic.empty(pic.look(paper))
+    art = image(60, 40, [((20, 10, 20, 20), 0xFFC87850)])           # a character and no background layer
+    seen = pic.look(art)
+    assert seen == {"shown": 400, "see_through": True, "flat": False} and not pic.empty(seen)
+    drawn = image(60, 40, [((20, 10, 20, 20), 0xFFC87850)], page=0xFFDCDCDC)
+    assert not pic.look(drawn)["see_through"] and not pic.empty(pic.look(drawn))      # sent as it is
+
+    # the page: black, unless the character itself is dark
+    assert pic.page_colour(art) == pic.DARK
+    flat = pic.on_page(art, pic.DARK)
+    raw = np.frombuffer(pic._bytes(flat), np.uint8).reshape(40, 60, 4)      # blue, green, red, alpha
+    assert tuple(raw[2, 2]) == (0, 0, 0, 255) and tuple(raw[20, 30]) == (0x50, 0x78, 0xC8, 255)
+    assert not pic.look(flat)["see_through"]
+    ink = image(60, 40, [((20, 10, 20, 20), 0xFFC87850), ((20, 10, 20, 2), 0xFF0A0A0C)])     # a tenth of it is black line
+    assert pic.page_colour(ink) == pic.LIGHT
+    ghost = image(60, 40, [((20, 10, 20, 20), 0xFFDEE0E4), ((20, 10, 20, 1), 0xFF0A0A0C)])   # pale, with a little black
+    assert pic.page_colour(ghost) == pic.DARK
+    edge = image(60, 40, [((20, 10, 20, 20), 0x80FFFFFF)])                  # half see-through white: half way to the page
+    mixed = np.frombuffer(pic._bytes(pic.on_page(edge, pic.DARK)), np.uint8).reshape(40, 60, 4)
+    assert 120 <= int(mixed[20, 30, 0]) <= 135 and mixed[20, 30, 3] == 255
+    big = image(900, 500, [((300, 100, 200, 300), 0xFF0A0A0C)])             # judged on a small copy, whatever its size
+    assert pic.page_colour(big) == pic.LIGHT
+
+
 class _Node:
     def __init__(self, doc, name, kind):
         self.doc, self._name, self.kind, self.children, self.parent, self._visible, self.pixels = doc, name, kind, [], None, True, None
@@ -306,6 +353,9 @@ class _Node:
 
     def name(self):
         return self._name
+
+    def uniqueId(self):
+        return types.SimpleNamespace(toString=lambda: "{%x}" % id(self))
 
     def visible(self):
         return self._visible
@@ -373,9 +423,14 @@ class _Doc:
         pass
 
     def exportImage(self, path, info):
-        # what is on show when the picture is exported
-        self.exports.append([n.name() for n in self.root.children if n.visible()])
-        Image.new("RGB", (self.w, self.h), (220, 220, 220)).save(path)
+        # what is on show when the picture is exported: a block of paint when any layer shows,
+        # on nothing at all (these documents have no background layer)
+        shown = [n.name() for n in self.root.children if n.visible()]
+        self.exports.append(shown)
+        im = Image.new("RGBA", (self.w, self.h), (0, 0, 0, 0))
+        if shown:
+            im.paste((200, 120, 80, 255), (40, 30, self.w - 40, self.h - 30))
+        im.save(path)
         return True
 
     def annotation(self, key):
@@ -548,6 +603,45 @@ def test_the_docker_checks_a_list_shows_a_find_and_brings_the_filled_parts_in():
             d.on_autodetect()
             _wait(d)
             assert fake.queued[-1]["autodetect"]["inputs"]["starting_list"] == ""
+
+            # the picture that goes out: this document has no background layer, so it is laid on a plain page
+            sent = Image.open(os.path.join(tempfile.gettempdir(), "autosplit_input.png"))
+            assert sent.mode == "RGB" and sent.getpixel((2, 2)) == (0, 0, 0) and sent.getpixel((100, 150)) == (200, 120, 80)
+            assert any("no background layer" in ln and "black" in ln for ln in d.log.toPlainText().splitlines())
+
+            # the user hides the original to look at the parts on their own: the next check shows it
+            # for the export and hides it again, so the parts of the earlier runs are still not fed back in
+            original = doc.root.children[0]
+            assert original.name() == "Background"
+            original.setVisible(False)
+            n_q = len(fake.queued)
+            d.on_check()
+            _wait(d)
+            assert doc.exports[-2:] == [[], ["Background"]] and not original.visible() and len(fake.queued) == n_q + 1
+            assert all(n.visible() for n in doc.root.children if n.name() in (ad.PARTS_GROUP, ad.SHAPES_GROUP))
+            assert any("showed 'Background' for the export" in ln for ln in d.log.toPlainText().splitlines())
+            original.setVisible(True)
+
+            # a document with nothing of the character showing, never sent from before: no button sends
+            # an empty picture; the docker says which layer to show
+            lost = _Doc(200, 300, os.path.join(out, "lost.kra"))
+            hid = _Node(lost, "Layer 1", "paintlayer")
+            hid.setVisible(False)
+            lost.root.addChildNode(hid, None)
+            lost.root.addChildNode(_Node(lost, ad.PARTS_GROUP, "group"), None)
+            sys.modules["krita"]._doc = lost
+            d.canvasChanged(None)
+            for click in (d.on_check, d.on_autodetect, d.on_split):
+                d.info.setText("")
+                click()
+                assert len(fake.queued) == n_q + 1, click
+                assert "'Layer 1'" in d.info.text() and "Show the one that holds the character" in d.info.text()
+                assert lost.root.children[1].visible() and not hid.visible() and d.btn.isEnabled()
+            lost.root.children[1].remove()          # and a document that is simply empty
+            d.on_check()
+            assert len(fake.queued) == n_q + 1 and "no character to send" in d.info.text() and "'Layer 1'" in d.info.text()
+            sys.modules["krita"]._doc = doc
+            d.canvasChanged(None)
 
             # another document: its own list (here none yet, so the starter list)
             other = _Doc(200, 300, os.path.join(out, "villain.png"))

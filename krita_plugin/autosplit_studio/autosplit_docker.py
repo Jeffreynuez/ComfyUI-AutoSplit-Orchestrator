@@ -24,6 +24,12 @@ starter list is there to begin with). Then:
                     draw order, the face rig in its own group.
   Export to Spine   writes a Spine project from the parts of the last run.
 
+The picture that is sent is the document as it shows, without the parts and
+shapes of earlier runs. Hide your original to look at the parts on their own
+and the next run shows it for the export, then hides it again. A document with
+no background layer is sent on a plain page. A document with nothing of the
+character showing is not sent at all: the docker says which layer to show.
+
 ComfyUI does the work on a background thread, so Krita stays responsive.
 Edit the CONFIG block below if any path differs on your machine.
 """
@@ -40,6 +46,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLa
 
 from . import comfy_client
 from . import highlight
+from . import picture
 from . import spine_export
 from . import restyle
 
@@ -92,6 +99,7 @@ SHAPES_GROUP = "part shapes"                # the group of hand-painted shapes, 
 SHAPES_OPACITY = 150                        # so the picture shows through (0 to 255)
 HIGHLIGHT_LAYER = "part list check"         # the layer a clicked line is shown on
 ANNOTATION = "autosplit_studio/part_list"   # the part list, kept in the .kra
+SOURCES = "autosplit_studio/source_layers"  # the layers the picture was last sent from, by id
 SETTINGS = "autosplit_studio"
 VERDICT_ORDER = {"none": 0, "same": 1, "low": 2, "ok": 3}
 LIST_HINT = ("Part list: one part per line. 'name = a + b' joins what the labels a and b find "
@@ -342,32 +350,128 @@ class AutoSplitDocker(DockWidget):
         return doc
 
     def _export_flat(self, doc):
-        """The picture as the user drew it, as a PNG: earlier parts groups are
-        hidden for the export and the highlight layer is taken off."""
+        """The picture as the user drew it, as a PNG on a plain page: the
+        parts and shapes of earlier runs are hidden for the export and the
+        highlight layer is taken off. None, with the reason said, when
+        nothing of the picture is showing: an empty picture is never sent."""
         self._clear_highlight(doc)
         tmp = os.path.join(tempfile.gettempdir(), "autosplit_input.png")
         self.say("exporting active document (%dx%d)..." % (doc.width(), doc.height()))
-        hidden = []
-        for node in doc.rootNode().childNodes():
-            if node.name() in (PARTS_GROUP, SHAPES_GROUP) and node.visible():
-                node.setVisible(False)
-                hidden.append(node)
-        if hidden:
-            doc.refreshProjection()
-            self.say("(hid %s for the export)" % ", ".join(sorted(set("'%s'" % n.name() for n in hidden))))
-        doc.setBatchmode(True)
+        top = list(doc.rootNode().childNodes())
+        hidden = [n for n in top if n.name() in (PARTS_GROUP, SHAPES_GROUP) and n.visible()]
+        shown, img = [], None
         try:
-            ok = doc.exportImage(tmp, InfoObject())
-        finally:
-            doc.setBatchmode(False)
-            for node in hidden:  # put the earlier groups back as they were
-                node.setVisible(True)
+            for node in hidden:
+                node.setVisible(False)
             if hidden:
                 doc.refreshProjection()
-        if not ok or not os.path.exists(tmp):
+                self.say("(hid %s for the export)" % ", ".join(sorted(set("'%s'" % n.name() for n in hidden))))
+            img = self._export(doc, tmp)
+            if img is not None and picture.empty(picture.look(img)):
+                # nothing shows: the layers the picture was sent from last time may be hidden now
+                # (the user looking at the parts on their own); they are shown for the export
+                shown = self._hidden_sources(doc, top)
+                for node in shown:
+                    node.setVisible(True)
+                if shown:
+                    doc.refreshProjection()
+                    img = self._export(doc, tmp)
+        finally:
+            for node in shown:      # everything back as the user had it
+                node.setVisible(False)
+            for node in hidden:
+                node.setVisible(True)
+            if hidden or shown:
+                doc.refreshProjection()
+        if img is None:
             self.say("Failed to export the active document to PNG.")
             return None
+        seen = picture.look(img)
+        if picture.empty(seen):
+            self._say_empty(top)
+            return None
+        if shown:
+            self.say("(showed %s for the export: the picture this document was split from)"
+                     % ", ".join("'%s'" % n.name() for n in shown))
+        else:
+            self._remember_sources(doc, top)
+        if seen["see_through"]:     # no background layer: ComfyUI would show whatever lies under the alpha
+            page = picture.page_colour(img)
+            if not picture.on_page(img, page).save(tmp, "PNG"):
+                self.say("Could not write the picture to %s." % tmp)
+                return None
+            self.say("(no background layer: the picture is sent on a plain %s page)"
+                     % ("black" if page == picture.DARK else "light grey"))
         return tmp
+
+    @staticmethod
+    def _export(doc, path):
+        """The document as it shows now, written to `path` and read back.
+        None when the export failed."""
+        try:
+            os.remove(path)     # never mistake an earlier export for this one
+        except OSError:
+            pass
+        doc.setBatchmode(True)
+        try:
+            ok = doc.exportImage(path, InfoObject())
+        finally:
+            doc.setBatchmode(False)
+        if not ok or not os.path.exists(path):
+            return None
+        img = QImage(path)
+        return None if img.isNull() else img
+
+    @staticmethod
+    def _own(node):
+        """True for a layer the user made (not a group or layer of this plugin)."""
+        return node.name() not in (PARTS_GROUP, SHAPES_GROUP, HIGHLIGHT_LAYER)
+
+    @staticmethod
+    def _node_id(node):
+        try:
+            return str(node.uniqueId().toString())
+        except Exception:
+            return ""
+
+    def _remember_sources(self, doc, top):
+        """Keep, with the document, which of the user's layers the picture was
+        sent from, so a later run finds them again when they are hidden."""
+        try:
+            ids = "\n".join(i for i in (self._node_id(n) for n in top if self._own(n) and n.visible()) if i)
+            if ids and ids != bytes(doc.annotation(SOURCES)).decode("utf-8", "replace"):
+                doc.setAnnotation(SOURCES, "AutoSplit Studio source layers", QByteArray(ids.encode("utf-8")))
+        except Exception:
+            pass
+
+    def _hidden_sources(self, doc, top):
+        """The user's layers the picture was last sent from that are hidden now."""
+        try:
+            ids = set(bytes(doc.annotation(SOURCES)).decode("utf-8", "replace").split())
+        except Exception:
+            return []
+        return [n for n in top if self._own(n) and not n.visible() and self._node_id(n) in ids]
+
+    def _say_empty(self, top):
+        """Why there is no picture to send, and what to do about it."""
+        mine = [n for n in top if self._own(n)]
+        off = ", ".join("'%s'" % n.name() for n in mine if not n.visible())
+        if any(n.name() == PARTS_GROUP for n in top):
+            lead = ("Nothing of your picture is showing. The parts of an earlier run ('%s') are "
+                    "never sent back in, and " % PARTS_GROUP)
+            if off:
+                msg = lead + ("your own layers are hidden: %s. Show the one that holds the character "
+                              "(its eye in Layers) and click again." % off)
+            elif mine:
+                msg = lead + "your own layers have nothing on them. Put the original picture back and click again."
+            else:
+                msg = lead + ("the document has no other layer. Put the original picture back as a layer "
+                              "and click again.")
+        else:
+            msg = ("There is no character to send: the document shows nothing, or one flat colour."
+                   + ((" Hidden layers: %s." % off) if off else ""))
+        self.say(msg)
+        self.info.setText(msg)
 
     def _start(self, fn, on_done):
         self._set_busy(True)

@@ -44,6 +44,7 @@ MAX_TOKENS = 8000       # the answer and the model's own thinking together
 PICTURE_SIDE = 1568     # the picture's longer side as it is sent
 SHEET_SIDE = 2000       # a check sheet's longer side as it is sent
 DONE_LEFT_OVER = 0.03   # with no line failing and less than this in no part, the list is done
+BLANK_SPREAD = 6        # a picture whose channels each vary by no more than this is one flat colour
 KEY_ENV = "ANTHROPIC_API_KEY"
 KEY_FILE = "anthropic_api_key.txt"
 # dollars per million tokens (input, output), for the note of what a run cost; other models: no estimate
@@ -192,8 +193,29 @@ def done(check):
             and float(check.get("left_over") or 0.0) < DONE_LEFT_OVER)
 
 
+def blank(picture):
+    """True when a picture is one flat colour: there is nothing in it to
+    look at. picture: HxW or HxWxC uint8."""
+    a = np.asarray(picture)
+    if a.size == 0:
+        return True
+    a = a.reshape(-1, a.shape[-1] if a.ndim == 3 else 1)[:, :3].astype(np.int16)
+    return int((a.max(axis=0) - a.min(axis=0)).max()) <= BLANK_SPREAD
+
+
+def nothing_found(check):
+    """True when every line of a checked list found nothing at all. Words do
+    not fail all at once: the picture or the split is at fault."""
+    rows = check.get("rows") or []
+    return bool(rows) and all(r.get("status") == "none" for r in rows)
+
+
 def detect(picture, check, ask_model, rounds=ROUNDS, start="", notes="", log=print):
     """Write a part list for `picture`, check it, fix it.
+
+    A blank picture is refused before the model is asked anything (an
+    AgentError), and the rounds stop early when a whole list finds nothing:
+    neither is worth paying for.
 
     picture     HxWx3 uint8.
     check       check(list_text) -> {"rows": [{"label", "status", ...}],
@@ -207,6 +229,10 @@ def detect(picture, check, ask_model, rounds=ROUNDS, start="", notes="", log=pri
     Returns {"part_list": text, "best": index, "rounds": [{"list", "note",
     "bad", "low", "left_over", "check"}], "usage": {"input_tokens",
     "output_tokens"}}. The list returned is the best of all rounds."""
+    if blank(picture):
+        raise AgentError("The picture is one flat colour: there is no character in it to look at, so nothing was "
+                         "sent to the model. Check the picture that was loaded (in Krita: is the character's own "
+                         "layer showing?).")
     first = [image_block(picture, PICTURE_SIDE),
              {"type": "text", "text": "Here is the character. Write its part list."
               + ("\n\nThe user already wrote this list. Start from it and keep their names where they work:\n" + start.strip()
@@ -241,6 +267,10 @@ def detect(picture, check, ask_model, rounds=ROUNDS, start="", notes="", log=pri
         tried.append({"list": text, "note": note, "bad": bad, "low": low, "left_over": left, "check": res})
         log("round %d: %d lines; %d found nothing or the same as another, %d at low confidence, %.1f%% of the character in no part"
             % (k + 1, len(lines), bad, low, 100.0 * left))
+        if nothing_found(res):
+            log("every line found nothing, so the fault is in the picture or the split and not in the words: "
+                "stopped after round %d" % (k + 1))
+            break
         if done(res) or k == max(1, int(rounds)) - 1:
             break
         content = []

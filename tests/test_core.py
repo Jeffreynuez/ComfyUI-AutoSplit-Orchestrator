@@ -1961,6 +1961,7 @@ def test_a_part_list_is_written_checked_and_fixed_by_a_model():
     assert ag.parse_list("no tags here\nface") == []
 
     picture = np.full((40, 60, 3), 200, np.uint8)
+    picture[10:30, 20:40] = (150, 90, 60)       # a character on a plain page
     answers = [
         "First try.\n<part_list>\nhead\nleaf cloak\nhair sticks\n</part_list>",
         "Cloak reworded.\n<part_list>\nhead\nleaf cloak = cape + leaves\nhair sticks = chopsticks\n</part_list>",
@@ -2009,6 +2010,23 @@ def test_a_part_list_is_written_checked_and_fixed_by_a_model():
         assert False, "should have raised"
     except ag.AgentError as e:
         assert "no part list" in str(e) and len(seen) == 2 and "could not find the list" in seen[1][-1]["content"][0]["text"]
+    # a blank picture is refused before the model is asked (and paid) for anything
+    seen.clear()
+    answers[0] = "First try.\n<part_list>\nhead\nleaf cloak\n</part_list>"
+    for nothing in (np.zeros((40, 60, 3), np.uint8), np.full((40, 60, 3), 200, np.uint8), np.full((40, 60), 3, np.uint8)):
+        assert ag.blank(nothing)
+        try:
+            ag.detect(nothing, check, model, rounds=3, log=lambda m: None)
+            assert False, "should have raised"
+        except ag.AgentError as e:
+            assert "one flat colour" in str(e) and seen == []
+    assert not ag.blank(picture)
+    # a list of which every line finds nothing is not reworded: the words are not what is wrong
+    said = []
+    stuck = ag.detect(picture, lambda t: {"rows": [{"label": ln, "status": "none"} for ln in t.splitlines()], "left_over": 0.0,
+                                          "report": [], "sheet": None}, model, rounds=3, log=said.append)
+    assert len(seen) == 1 and len(stuck["rounds"]) == 1 and "stopped after round 1" in said[-1]
+    assert not ag.nothing_found({"rows": []}) and not ag.nothing_found(check("head\nleaf cloak"))
 
     # the key: from the environment, else from a file; never from a workflow
     old = os.environ.pop(ag.KEY_ENV, None)
