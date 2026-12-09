@@ -25,6 +25,7 @@ peel_merge = _load("peel_merge")
 peel_plan = _load("peel_plan")
 add_fill_group = _load("add_fill_group")
 gt_from_spine = _load("gt_from_spine")
+make_pairs = _load("make_pairs")
 
 
 def test_colour_sim_same_paint_scores_one_and_other_paint_zero():
@@ -195,6 +196,97 @@ def test_ground_truth_from_a_posed_rig_puts_each_part_on_the_picture():
         assert whole.size[1] >= 0.95 * scale * 320 - 10
         assert 0.3 < by["back part"]["visible_in_picture"] < 0.95 and by["front part"]["visible_in_picture"] > 0.95
         assert gt["put_back_together"]["missing"] < 0.02
+
+
+def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words():
+    import json
+    import tempfile
+    from PIL import Image
+    from autosplit_core import peel
+    blocks = [("Body", (70, 100, 130, 220), (224, 160, 140)), ("Head", (80, 40, 120, 100), (224, 160, 140)),
+              ("Shirt copy", (65, 100, 135, 170), (60, 150, 80)), ("Skirt", (65, 160, 135, 230), (180, 50, 50)),
+              ("Left Arm", (125, 100, 150, 200), (220, 150, 130)), ("Hair", (75, 30, 125, 70), (90, 60, 30)),
+              ("Staff", (40, 60, 50, 280), (120, 90, 40))]
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "layers"))
+        layers = []
+        for i, (name, (x0, y0, x1, y1), rgb) in enumerate(blocks):
+            fn = "layers/%03d.png" % i
+            Image.new("RGBA", (x1 - x0, y1 - y0), rgb + (255,)).save(os.path.join(d, fn))
+            layers.append({"index": i, "name": name, "file": fn, "bbox": [x0, y0, x1, y1]})
+        json.dump({"canvas": [200, 300], "layers": layers}, open(os.path.join(d, "gt.json"), "w"))
+        rig = make_pairs.Rig(d)
+        rig.render().save(os.path.join(d, "composite.png"))
+        assert make_pairs.check_rebuild(rig) == 0.0
+        assert rig.find("#3") == [3] and rig.find("shirt*") == [2] and rig.find("  STAFF ") == [6] and rig.find("cape") == []
+        # the picture with a part left out shows what is painted under it
+        assert rig.render().getpixel((100, 130)) == (60, 150, 80, 255)
+        assert rig.render({2}).getpixel((100, 130)) == (224, 160, 140, 255)
+        mp = {"rig": "Block Man", "base_wears": "plain red briefs", "arms_show": "shirt", "parts": {
+            "torso": {"kind": "body", "layers": ["Body"]}, "head": {"kind": "body", "layers": ["#1"]},
+            "shirt": {"kind": "garment", "layers": ["shirt*"], "say": "the green shirt"},
+            "skirt": {"kind": "garment", "layers": ["Skirt"], "say": "the red skirt"},
+            "left arm": {"kind": "body", "arm": True, "layers": ["Left Arm"]},
+            "hair": {"kind": "hair", "layers": ["Hair"]},
+            "staff": {"kind": "prop", "layers": ["Staff"], "say": "the wooden staff"}},
+            "extra": [{"name": "No staff", "hide": ["staff"], "text": "Remove the wooden staff."}]}
+        parts = make_pairs.resolve(rig, mp)
+        pairs, info = make_pairs.plan(rig, parts, mp, alone=False)
+        by = {p["name"]: p for p in pairs}
+        # a prop that covers nothing gets no pair of its own; the skirt is under nothing, so it gets no only_ pair
+        assert list(by) == ["base_body", "off_shirt", "off_skirt", "only_shirt", "no_hair", "no_arms", "no_staff"], list(by)
+        assert info["loose_layers"] == [] and info["dropped"] == [] and by["base_body"]["hide"] == ["shirt", "skirt"] and by["base_body"]["mostly"] == "torso"
+        assert by["base_body"]["text"] == peel.base_body_prompt(["the green shirt", "the red skirt"], "plain red briefs")
+        assert "wearing only plain red briefs" in by["base_body"]["text"]
+        assert by["off_shirt"]["text"] == peel.garment_prompt("the torso", ["the green shirt"], [], False)
+        assert by["off_shirt"]["uncovers"] == 55 * 60 and by["off_shirt"]["mostly"] == "torso"      # the arm still covers a strip
+        assert by["only_shirt"]["text"] == peel.alone_prompt("the green shirt", ["the red skirt"], "plain red briefs")
+        assert by["no_hair"]["text"] == peel.NO_HAIR + peel.KEEP and by["no_hair"]["uncovers"] == 40 * 30
+        assert by["no_arms"]["mostly"] == "shirt" and "sleeveless vest" in by["no_arms"]["text"] and "the green shirt" in by["no_arms"]["text"]
+        assert by["no_staff"]["text"] == "Remove the wooden staff." and by["no_staff"]["uncovers"] == 0
+        plain, _ = make_pairs.plan(rig, parts, {k: v for k, v in mp.items() if k != "arms_show"}, alone=False)
+        assert [p["text"] for p in plain if p["name"] == "no_arms"] == [peel.NO_ARMS + peel.KEEP]
+        # a creature's base body wears nothing
+        bare, _ = make_pairs.plan(rig, parts, dict(mp, base_wears=""), alone=False)
+        assert "with nothing worn on it" in bare[0]["text"] and "wearing only" not in bare[0]["text"]
+        # every part by itself, whole: what does not show of it in the picture is what the pair uncovers
+        full, _ = make_pairs.plan(rig, parts, mp)
+        solo = {p["name"]: p for p in full if p["kind"] == "part alone"}
+        assert list(solo) == ["alone_torso", "alone_head", "alone_shirt", "alone_skirt", "alone_left_arm", "alone_hair", "alone_staff"]
+        assert solo["alone_torso"]["text"] == peel.isolate_prompt("the torso") and solo["alone_torso"]["hidden"] == [1, 2, 3, 4, 5, 6]
+        assert solo["alone_torso"]["uncovers"] == 60 * 120 and solo["alone_staff"]["uncovers"] == 0
+        assert rig.render(set(solo["alone_torso"]["hidden"])).getpixel((100, 130)) == (224, 160, 140, 255)
+        assert rig.render(set(solo["alone_torso"]["hidden"])).getpixel((100, 60))[3] == 0
+        # a rig has only what was painted: a part with nothing behind it opens a hole, and that pair is dropped
+        holed = dict(mp, parts=dict(mp["parts"], torso={"kind": "garment", "layers": ["Body"], "say": "the body suit"}),
+                     extra=[{"name": "no middle", "hide": ["shirt", "skirt", "torso"], "text": "x"}])
+        got, why = make_pairs.plan(rig, make_pairs.resolve(rig, holed), holed, alone=False)
+        assert "no_middle" not in [p["name"] for p in got] and "base_body" not in [p["name"] for p in got]
+        assert any(q["name"] == "no_middle" and "pieces" in q["why"] for q in why["dropped"]), why["dropped"]
+        assert make_pairs.pieces(np.pad(np.ones((4, 4), bool), 3), 4) == 1 and make_pairs.pieces(np.eye(9, dtype=bool)[::2], 1) == 5
+        b0 = np.zeros((40, 40), bool); b0[10:30, 10:30] = True
+        ring = b0.copy(); ring[15:25, 15:25] = False                # a hole in the middle
+        bite = b0.copy(); bite[10:30, 25:30] = False                # a part that stuck out, gone
+        assert make_pairs.hole(b0, ring) == 100 and make_pairs.hole(b0, bite) == 0 and make_pairs.hole(b0, b0) == 0
+        # what is written: a start, an end and the words for every pair, one size, and a sheet to look over
+        out = os.path.join(d, "pairs")
+        man = make_pairs.write(rig, pairs, out, mp["rig"], (0, 0, 0), side=200)
+        names = sorted(os.listdir(out))
+        assert len(names) == 3 * 7 + 2 and "block_man__sheet.jpg" in names and "block_man__pairs.json" in names
+        a, b = Image.open(os.path.join(out, "block_man__off_shirt_start.png")), Image.open(os.path.join(out, "block_man__off_shirt_end.png"))
+        assert a.size == b.size == tuple(man["size"]) and max(a.size) == 200 and a.mode == "RGB" and a.getpixel((1, 1)) == (0, 0, 0)
+        assert np.abs(np.asarray(a).astype(int) - np.asarray(b).astype(int)).max() > 60
+        assert open(os.path.join(out, "block_man__off_shirt.txt")).read().strip() == by["off_shirt"]["text"]
+        assert [p["name"] for p in man["pairs"]] == list(by) and "hidden" not in man["pairs"][0]
+        assert make_pairs.layer_sheet(rig, cols=4).size[0] > 100
+        # a map that names a layer twice, or one the rig does not have, is refused with the reason
+        for bad, why in (({"a": {"layers": ["Body"]}, "b": {"layers": ["#0"]}}, "in two parts"),
+                         ({"a": {"layers": ["Cape"]}}, "does not have"), ({"a": {"kind": "weapon", "layers": ["Body"]}}, "kind")):
+            try:
+                make_pairs.resolve(rig, {"parts": bad})
+                assert False, "should have refused"
+            except SystemExit as e:
+                assert why in str(e), e
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+{
+ "rig": "wildrick_34",
+ "_about": "Wildrick Hen'low, the 3/4 view of Wildrick Hen'low.psd (gt_from_psd.py --group \"3/4\" --crop 150). Names only, no artwork. His clothes are painted into the limbs (a leg is the trouser leg, the wrap and the boot), so there is no bare body in this rig and no base-body pair. Sides are the character's own. Layer #7 (Torso copy 4, a small tusk at his left side) is in no part and stays in every picture.",
+ "base_body": false,
+ "arms_show": "tunic top",
+ "parts": {
+  "head": {"kind": "body", "layers": ["#12"], "say": "the head"},
+  "hair bun": {"kind": "hair", "layers": ["#11"], "say": "the black hair bun"},
+  "neck": {"kind": "body", "layers": ["#9"], "say": "the neck"},
+  "tunic top": {"kind": "body", "layers": ["#10"], "say": "the brown tunic top"},
+  "tunic skirt": {"kind": "garment", "layers": ["#8"], "say": "the brown tunic skirt"},
+  "pelvis": {"kind": "body", "layers": ["#1"], "say": "the hips"},
+  "right leg": {"kind": "body", "layers": ["#0"], "say": "the right leg"},
+  "left leg": {"kind": "body", "layers": ["#2"], "say": "the left leg"},
+  "right arm": {"kind": "body", "arm": true, "layers": ["#4", "#5", "#3"], "say": "the right arm"},
+  "left arm": {"kind": "body", "arm": true, "layers": ["#14", "#15", "#13"], "say": "the left arm"},
+  "fur collar": {"kind": "garment", "layers": ["#6", "#16", "#17"], "say": "the white fur collar"},
+  "fur belt": {"kind": "garment", "layers": ["#21", "#22"], "say": "the grey fur belt"},
+  "fox tail": {"kind": "garment", "layers": ["#19"], "say": "the grey fox tail"},
+  "bead loops": {"kind": "garment", "layers": ["#18", "#20"], "say": "the blue bead loops", "plural": true}
+ }
+}

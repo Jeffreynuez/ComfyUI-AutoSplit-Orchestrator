@@ -501,6 +501,38 @@ BASE_LAYER = ("a plain {colour} bandeau top and plain {colour} high-waisted boys
               " line that covers the hips")
 NO_ARMS = ("Remove both of the character's arms completely, from the shoulders down, together with"
            " the sleeves, cuffs and hands, as if the character had no arms.")
+NO_HAIR = ("Remove all of the character's hair, so that the whole head is visible: the face, the"
+           " forehead up to the top of the skull, both ears and the neck.")
+
+
+def isolate_prompt(target, plural=False):
+    """The instruction that shows one part by itself, whole: split and fill
+    in one edit. Not used by the planner yet; tools/make_pairs.py writes it
+    into training pairs ("alone_" pairs)."""
+    return ("Edit this 2D character illustration. Show only %s: remove everything else, so that %s"
+            " %s alone on the plain background, whole and complete, with the areas that were"
+            " hidden behind other parts painted in. Keep %s in exactly the same place, at the same"
+            " size and angle, with the same colours, art style and brushwork."
+            % (target, target, "are" if plural else "is", "them" if plural else "it"))
+
+
+def base_body_prompt(clothes, wears, shell=""):
+    """The instruction for the base-body edit.
+
+    clothes  what the character wears, described ('the tan skirt')
+    wears    what is left on (the base layer); '' for a body that wears
+             nothing of its own, such as a creature's
+    shell    the sentence about limbs under stiff gear (shell_text)
+
+    tools/make_pairs.py writes the same words into training pairs, so an edit
+    LoRA is trained on the instruction it will be given."""
+    body = ("wearing only %s" % wears) if wears else "with nothing worn on it"
+    return ("Edit this 2D character illustration. Remove %s, so that the character's"
+            " plain base body is visible, %s. Keep exactly the same pose,"
+            " position, size, proportions, body build, face, hair, skin tone, art style"
+            " and brushwork, and the same plain background.%s Paint the uncovered skin"
+            " smooth, with the same soft, simple shading as the skin that already shows."
+            % (join_names(clothes), body, shell))
 
 
 def garment_prompt(target, front, limbs, arms_off, plural=False):
@@ -705,12 +737,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
                     exclude[n] = ends
         jobs.append({
             "name": "base_body", "kind": "base body", "exclude": exclude, "base_layer": wears,
-            "prompt": ("Edit this 2D character illustration. Remove %s, so that the character's"
-                       " plain base body is visible, wearing only %s. Keep exactly the same pose,"
-                       " position, size, proportions, body build, face, hair, skin tone, art style"
-                       " and brushwork, and the same plain background.%s Paint the uncovered skin"
-                       " smooth, with the same soft, simple shading as the skin that already shows."
-                       % (join_names([desc[c] for c in clothes]), wears, shell_text(clothes))),
+            "prompt": base_body_prompt([desc[c] for c in clothes], wears, shell_text(clothes)),
 "sam_labels": ask(sam), "parts": parts, "claim_unowned": True,
             "anchors": [n for n in names if cats[n] == "body" and (n in heads or is_bare(rgb, vis[n], skin_lab))],
             "colour": "global",
@@ -839,9 +866,7 @@ def plan(btf, rgb, facial=(), base_layer=BASE_LAYER, min_hidden=0.05, garment_pe
         if hair_front and hidden.get(h, 0) >= min_hidden:
             jobs.append({
                 "name": "head", "kind": "head",
-                "prompt": ("Remove all of the character's hair, so that the whole head is visible:"
-                           " the face, the forehead up to the top of the skull, both ears and the"
-                           " neck.") + KEEP,
+                "prompt": NO_HAIR + KEEP,
 "sam_labels": ["head", "face", "left ear", "right ear"],
                 "parts": {h: ["head", "face", "left ear", "right ear"]}, "claim_unowned": True,
                 "targets": [h], "removes": hair_front,

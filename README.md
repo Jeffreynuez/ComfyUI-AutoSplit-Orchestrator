@@ -225,6 +225,17 @@ python tools/gt_from_spine.py --pose pose.json --images <the rig's images folder
 
 `spine_pose.js` puts the skeleton in its setup pose with the official runtime and writes where every drawn part sits. `gt_from_spine.py` then finds each part on the artist's picture of that view (by its own paint where the rigger kept the artist's, by the rig where he repainted it) and writes the same folder `gt_from_psd.py` does: the picture, one full part per layer with its hidden paint, the draw order and each part's joint. Its last line says how much of the character the parts, put back together, differ from the picture; `check.jpg` shows where. `tools/gt_maps/jorra_fa2.json` is the map for such a rig. The Spine Runtimes need a Spine editor licence; nothing of the runtime is in this repository.
 
+### Training pairs from a rig
+
+A rig's layers are painted whole, so the rig can show every edit the fill asks an edit model for: leave the jacket's layers out and the picture shows what the rigger painted under it. `tools/make_pairs.py` turns one view of a rig (a folder made by `gt_from_psd.py` or `gt_from_spine.py`) into before/after pairs for training an edit LoRA, each with the instruction the fill node itself would give for that edit, in the `NAME_start.png` / `NAME_end.png` / `NAME.txt` layout hosted trainers take.
+
+```
+python tools/make_pairs.py sheet <rig folder> --out layers.jpg
+python tools/make_pairs.py pairs <rig folder> --map tools/pair_maps/<rig>.json --out <pairs folder>
+```
+
+`sheet` shows every layer, numbered and named, so a map can be written: which layers make a part, whether it is body, hair, a garment or a prop, and how to name it ("the green skirt"). `pairs` writes the base body (everything worn left out), each garment left out, each garment alone on the base body, the hair left out and the arms left out, wherever that uncovers something, and a sheet of all of them to look over. Nothing has been trained with these yet. Keep rigs that are used for scoring out of the training pairs, and keep the pairs out of git: they are the artist's artwork.
+
 ---
 
 ## Limitations
