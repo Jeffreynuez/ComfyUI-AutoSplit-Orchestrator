@@ -1,0 +1,111 @@
+{
+ "rig": "runt_34",
+ "_about": "Runt, 3/4 idle (Runt.psd, group '3/4 Idle'). The bombs go with the arms: they are held. max_hole: with the pack off, the page shows between the left arm and the body. The bombs are not painted whole (the fingers are cut out of them), so they get no pair by themselves.",
+ "base_wears": "a plain dark brown thong",
+ "max_hole": 0.02,
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Head",
+    "Headmarkings"
+   ]
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso copy",
+    "stripes behind head",
+    "Hair_A copy",
+    "Chest Hair copy",
+    "JockStrap copy"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm and Hand",
+    "Right Arm Fur"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "Left Arm Stripes copy",
+    "Left Arm Stripes copy 2",
+    "Left Arm Hair",
+    "Left Hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg",
+    "RightLegHair"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "LeftLeg",
+    "Left Leg Hair"
+   ]
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Right Leg Wraps",
+    "Left Leg Wrap"
+   ],
+   "say": "the leather leg wraps",
+   "plural": true
+  },
+  "arm straps": {
+   "kind": "garment",
+   "layers": [
+    "Right Arm Straps",
+    "Left Arm Straps"
+   ],
+   "say": "the leather arm straps",
+   "plural": true,
+   "arm": true
+  },
+  "chest straps": {
+   "kind": "garment",
+   "layers": [
+    "Chest Straps A",
+    "Chest Straps B"
+   ],
+   "say": "the leather chest straps",
+   "plural": true
+  },
+  "loincloth": {
+   "kind": "garment",
+   "layers": [
+    "LoinCloth"
+   ],
+   "say": "the dark loincloth"
+  },
+  "backpack": {
+   "kind": "garment",
+   "layers": [
+    "Explosive Backpack copy"
+   ],
+   "say": "the pack of red explosives on the back"
+  },
+  "bombs": {
+   "kind": "prop",
+   "layers": [
+    "Right Bomb",
+    "Left Bomb"
+   ],
+   "say": "the two round red bombs",
+   "plural": true,
+   "arm": true,
+   "alone": false
+  }
+ }
+}

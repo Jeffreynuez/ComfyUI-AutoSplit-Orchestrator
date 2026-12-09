@@ -1,0 +1,68 @@
+{
+ "rig": "deer_buck",
+ "_about": "Forest buck, side view (Forest Deer.psd, group 'Buck'). The rig's own Left and Right do not match the animal's sides, so the legs are named near and far.",
+ "base_wears": "",
+ "parts": {
+  "body": {
+   "kind": "body",
+   "layers": [
+    "Buck Body*"
+   ],
+   "say": "the body with the head and neck"
+  },
+  "near front leg": {
+   "kind": "body",
+   "layers": [
+    "Buck Front Left Leg"
+   ]
+  },
+  "near hind leg": {
+   "kind": "body",
+   "layers": [
+    "Back Left Leg Buck"
+   ]
+  },
+  "far front leg": {
+   "kind": "body",
+   "layers": [
+    "Front Right Leg Buck"
+   ]
+  },
+  "far hind leg": {
+   "kind": "body",
+   "layers": [
+    "Back Right Leg Buck"
+   ]
+  },
+  "tail": {
+   "kind": "body",
+   "layers": [
+    "Buck Tail"
+   ]
+  },
+  "ear": {
+   "kind": "body",
+   "layers": [
+    "Front Ear"
+   ]
+  },
+  "antlers": {
+   "kind": "body",
+   "layers": [
+    "Front Antler"
+   ],
+   "say": "the antlers",
+   "plural": true
+  },
+  "moss": {
+   "kind": "garment",
+   "layers": [
+    "Moss 2",
+    "Flowers?",
+    "Front Antler Moss"
+   ],
+   "say": "the moss and flowers growing on the back and the antlers",
+   "plural": true
+  }
+ }
+}

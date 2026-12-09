@@ -238,7 +238,13 @@ def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words(
         assert info["loose_layers"] == [] and info["dropped"] == [] and by["base_body"]["hide"] == ["shirt", "skirt"] and by["base_body"]["mostly"] == "torso"
         assert by["base_body"]["text"] == peel.base_body_prompt(["the green shirt", "the red skirt"], "plain red briefs")
         assert "wearing only plain red briefs" in by["base_body"]["text"]
-        assert by["off_shirt"]["text"] == peel.garment_prompt("the torso", ["the green shirt"], [], False)
+        # the fill's words promise the part underneath whole; the skirt still covers the torso, so they are not used
+        assert by["off_shirt"]["text"] == "Remove the green shirt from this picture." + peel.KEEP
+        open_rig = make_pairs.Rig(d)
+        open_rig.keep(leave_out=["Skirt", "Left Arm"])
+        om = dict(mp, parts={k: v for k, v in mp["parts"].items() if k not in ("skirt", "left arm")})
+        op, _ = make_pairs.plan(open_rig, make_pairs.resolve(open_rig, om), om, alone=False)
+        assert {p["name"]: p["text"] for p in op}["off_shirt"] == peel.garment_prompt("the torso", ["the green shirt"], [], False)
         assert by["off_shirt"]["uncovers"] == 55 * 60 and by["off_shirt"]["mostly"] == "torso"      # the arm still covers a strip
         assert by["only_shirt"]["text"] == peel.alone_prompt("the green shirt", ["the red skirt"], "plain red briefs")
         assert by["no_hair"]["text"] == peel.NO_HAIR + peel.KEEP and by["no_hair"]["uncovers"] == 40 * 30
@@ -257,8 +263,22 @@ def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words(
         solo = {p["name"]: p for p in full if p["kind"] == "part alone"}
         assert list(solo) == ["alone_torso", "alone_head", "alone_shirt", "alone_skirt", "alone_left_arm", "alone_hair", "alone_staff"]
         assert solo["alone_torso"]["text"] == peel.isolate_prompt("the torso") and solo["alone_torso"]["hidden"] == [1, 2, 3, 4, 5, 6]
+        less, why = make_pairs.plan(rig, parts, dict(mp, skip=["off_skirt", "alone_hair"]))         # pairs a look showed to be wrong
+        assert [p["name"] for p in full if p not in less] == ["off_skirt", "alone_hair"] and len(why["dropped"]) == 2
+        try:
+            make_pairs.plan(rig, parts, dict(mp, skip=["off_cape"]))
+            raise AssertionError("a pair the rig does not make was skipped without a word")
+        except SystemExit as e:
+            assert "off_cape" in str(e)
+        cut = dict(mp, parts=dict(mp["parts"], staff=dict(mp["parts"]["staff"], alone=False)))     # a part not painted whole
+        assert "alone_staff" not in [p["name"] for p in make_pairs.plan(rig, make_pairs.resolve(rig, cut), cut)[0]]
         assert solo["alone_torso"]["uncovers"] == 60 * 120 and solo["alone_staff"]["uncovers"] == 0
         assert rig.render(set(solo["alone_torso"]["hidden"])).getpixel((100, 130)) == (224, 160, 140, 255)
+        # a file with two views side by side: the map keeps one; a spare layer is left out by name. Numbers stay.
+        two = make_pairs.Rig(d)
+        assert two.keep(within=(0.3, 1.0)) == ["Staff"] and two.find("Staff") == [] and two.find("#3") == [3]
+        assert two.render().getpixel((45, 100))[3] == 0 and make_pairs.check_rebuild(two) == 0.0
+        assert make_pairs.Rig(d).keep(leave_out=["hair", "#6"]) == ["Hair", "Staff"] and make_pairs.Rig(d).keep() == []
         assert rig.render(set(solo["alone_torso"]["hidden"])).getpixel((100, 60))[3] == 0
         # a rig has only what was painted: a part with nothing behind it opens a hole, and that pair is dropped
         holed = dict(mp, parts=dict(mp["parts"], torso={"kind": "garment", "layers": ["Body"], "say": "the body suit"}),
@@ -271,6 +291,22 @@ def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words(
         ring = b0.copy(); ring[15:25, 15:25] = False                # a hole in the middle
         bite = b0.copy(); bite[10:30, 25:30] = False                # a part that stuck out, gone
         assert make_pairs.hole(b0, ring) == 100 and make_pairs.hole(b0, bite) == 0 and make_pairs.hole(b0, b0) == 0
+        # a hole can be a gap the picture should have (the page between an arm and the waist): the map can let it in
+        g = os.path.join(d, "gap")
+        os.makedirs(os.path.join(g, "layers"))
+        hoop = Image.new("RGBA", (60, 60), (200, 150, 120, 255))
+        hoop.paste((0, 0, 0, 0), (20, 20, 40, 40))
+        hoop.save(os.path.join(g, "layers", "hoop.png"))
+        Image.new("RGBA", (20, 20), (60, 150, 80, 255)).save(os.path.join(g, "layers", "plug.png"))
+        json.dump({"canvas": [100, 100], "layers": [{"index": 0, "name": "Hoop", "file": "layers/hoop.png", "bbox": [20, 20, 80, 80]},
+                                                     {"index": 1, "name": "Plug", "file": "layers/plug.png", "bbox": [40, 40, 60, 60]}]},
+                  open(os.path.join(g, "gt.json"), "w"))
+        gm = {"parts": {"body": {"kind": "body", "layers": ["Hoop"]}, "patch": {"kind": "garment", "layers": ["Plug"]}}}
+        gr = make_pairs.Rig(g)
+        shut, why = make_pairs.plan(gr, make_pairs.resolve(gr, gm), gm, alone=False)
+        assert shut == [] and "hole of 11.1%" in why["dropped"][0]["why"], why
+        wide, why = make_pairs.plan(gr, make_pairs.resolve(gr, gm), dict(gm, max_hole=0.2), alone=False)
+        assert [p["name"] for p in wide] == ["base_body"] and why["dropped"] == []
         # what is written: a start, an end and the words for every pair, one size, and a sheet to look over
         out = os.path.join(d, "pairs")
         man = make_pairs.write(rig, pairs, out, mp["rig"], (0, 0, 0), side=200)

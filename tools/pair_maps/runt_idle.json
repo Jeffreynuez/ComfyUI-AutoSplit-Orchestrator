@@ -1,0 +1,112 @@
+{
+ "rig": "runt_idle",
+ "_about": "Runt, front idle (Runt.psd, group 'Idle'). The bombs go with the arms: they are held. max_hole: with the pack off, the page shows between the left arm and the body. The bombs are not painted whole (the fingers are cut out of them), so they get no pair by themselves.",
+ "base_wears": "a plain dark brown thong",
+ "max_hole": 0.02,
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Head",
+    "Jaw",
+    "Head marks"
+   ]
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso",
+    "Torso shadow",
+    "stripes behind head",
+    "Hair_A",
+    "JockStrap"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm and Hand",
+    "Right Hand",
+    "Right Arm Fur"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "Left Arm Stripes",
+    "Left Arm Hair",
+    "Left Hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Rightleg",
+    "Right Leg Hair"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "L leg",
+    "Left Leg Hair"
+   ]
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Leg"
+   ],
+   "say": "the leather leg wraps",
+   "plural": true
+  },
+  "arm straps": {
+   "kind": "garment",
+   "layers": [
+    "Right Arm Straps",
+    "Left Arm Straps",
+    "Left Arm Straps copy"
+   ],
+   "say": "the leather arm straps",
+   "plural": true,
+   "arm": true
+  },
+  "chest straps": {
+   "kind": "garment",
+   "layers": [
+    "Chest Straps A",
+    "Chest Straps B"
+   ],
+   "say": "the leather chest straps",
+   "plural": true
+  },
+  "loincloth": {
+   "kind": "garment",
+   "layers": [
+    "LoinCloth"
+   ],
+   "say": "the dark loincloth"
+  },
+  "backpack": {
+   "kind": "garment",
+   "layers": [
+    "Explosive Backpack"
+   ],
+   "say": "the pack of red explosives on the back"
+  },
+  "bombs": {
+   "kind": "prop",
+   "layers": [
+    "Right Bomb",
+    "Left Fuse"
+   ],
+   "say": "the two round red bombs",
+   "plural": true,
+   "arm": true,
+   "alone": false
+  }
+ }
+}

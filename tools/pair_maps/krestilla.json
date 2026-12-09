@@ -1,0 +1,36 @@
+{
+ "rig": "krestilla",
+ "_about": "Krestilla the hawk, perched (Krestilla.psd, its visible layers; the flapping wings are switched off in the file). Layers by number: the talon names repeat.",
+ "base_wears": "",
+ "parts": {
+  "body": {
+   "kind": "body",
+   "layers": [
+    "#5"
+   ],
+   "say": "the body with the head, wing and tail"
+  },
+  "near leg": {
+   "kind": "body",
+   "layers": [
+    "#7",
+    "#6",
+    "#8",
+    "#9",
+    "#10"
+   ],
+   "say": "the near leg with its talons"
+  },
+  "far leg": {
+   "kind": "body",
+   "layers": [
+    "#1",
+    "#0",
+    "#2",
+    "#3",
+    "#4"
+   ],
+   "say": "the far leg with its talons"
+  }
+ }
+}

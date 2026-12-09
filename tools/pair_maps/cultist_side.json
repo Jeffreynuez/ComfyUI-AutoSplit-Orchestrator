@@ -1,0 +1,99 @@
+{
+ "rig": "cultist_side",
+ "_about": "The cultist (Ellara), side view (Cultist.psd, the left-hand figure). No torso under the tunic: no base-body pair. One arm and one leg are painted for this view. off_skirt is skipped: with the skirt off the picture would show a one-legged figure.",
+ "within": [
+  0.0,
+  0.5
+ ],
+ "base_body": false,
+ "arms_show": "tunic",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Ellara Head Side*",
+    "Ellara Neck Side",
+    "Ellara Earring Side"
+   ],
+   "say": "the head and neck"
+  },
+  "hair bun": {
+   "kind": "body",
+   "layers": [
+    "Ellara Hairbun Side",
+    "Ellara Hair Back Side"
+   ],
+   "say": "the hair bun and the hair at the back"
+  },
+  "tunic": {
+   "kind": "body",
+   "layers": [
+    "Tunic Side"
+   ],
+   "say": "the dark grey tunic top"
+  },
+  "arm": {
+   "kind": "body",
+   "layers": [
+    "Male Right Arm Side"
+   ],
+   "arm": true
+  },
+  "leg": {
+   "kind": "body",
+   "layers": [
+    "Male Right Leg Side"
+   ]
+  },
+  "sleeve": {
+   "kind": "garment",
+   "layers": [
+    "Right Shirt Sleeve Side"
+   ],
+   "say": "the short dark sleeve",
+   "arm": true
+  },
+  "arm guard": {
+   "kind": "garment",
+   "layers": [
+    "Right Arm Wrap Side"
+   ],
+   "say": "the red and black forearm guard",
+   "arm": true
+  },
+  "sandal": {
+   "kind": "garment",
+   "layers": [
+    "Right Sandal Side"
+   ],
+   "say": "the strap sandal"
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Red Skirt Side"
+   ],
+   "say": "the long red skirt"
+  },
+  "robes": {
+   "kind": "garment",
+   "layers": [
+    "Tunic Robes Side"
+   ],
+   "say": "the dark robe panels over the skirt",
+   "plural": true
+  },
+  "scarf": {
+   "kind": "garment",
+   "layers": [
+    "Ellara Scarf Side",
+    "Scarf Behind Side",
+    "Moon Pin"
+   ],
+   "say": "the red scarf with its moon pin"
+  }
+ },
+ "skip": [
+  "off_skirt"
+ ]
+}

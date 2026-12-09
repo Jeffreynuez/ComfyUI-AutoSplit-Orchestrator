@@ -30,6 +30,10 @@ name it in an instruction:
      "base_wears": "plain brown breeches",      what the base body keeps on; "" for a creature
      "base_body": true,                         false for a rig with no body painted under its clothes
      "arms_show": "tunic",                      the upper garment behind the arms, for the no_arms pair
+     "within": [0.5, 1.0],                      a file with two views side by side: the one between these shares of its width
+     "leave_out": ["Right Arm copy"],           layers that are not part of this picture (a spare arm laid beside the body)
+     "max_hole": 0.012,                         the largest gap a pair may open, as a share of the character (see below)
+     "skip": ["off_skirt"],                     pairs not to write: ones a look at the sheet showed to be wrong
      "parts": {
        "head":     {"kind": "body", "layers": ["Head", "Head copy"]},
        "hood":     {"kind": "garment", "layers": ["Hood", "Hood copy", "#6"], "say": "the grey fox-fur hood"},
@@ -41,7 +45,9 @@ name it in an instruction:
 A layer is named as the PSD names it (wildcards allowed) or by its number on
 the sheet ("#6"). Kinds: body, hair, garment (worn: taken off for the base
 body), prop (carried: stays on the base body). "arm": true marks what goes
-with the arms (the arm, its hand, a sleeve, a bracer). Many rigs paint the
+with the arms (the arm, its hand, a sleeve, a bracer, a thing held).
+"alone": false keeps a part out of the alone_ pairs: one the rigger did not
+paint whole (a bomb with the fingers that hold it cut out). Many rigs paint the
 clothes into the limbs (a leg is the trouser leg and the boot); such a piece
 is "body", and "say" names it as it looks ("the brown tunic top").
 
@@ -50,7 +56,10 @@ The pairs it writes, and the words for each, are the fill node's own edits
 be given:
 
     base_body     everything worn left out
-    off_<part>    one garment or prop left out, when that uncovers something
+    off_<part>    one garment or prop left out, when that uncovers something. In the fill's
+                  words ("Remove X that lies over Y, so that Y is fully visible and
+                  complete") when the picture then shows Y whole; when something else
+                  still covers Y, only "Remove X from this picture."
     only_<part>   every other garment left out: the garment whole on the base body
     no_hair       the hair left out
     no_arms       the arms and what goes with them left out
@@ -59,7 +68,10 @@ be given:
 A rig only has what its rigger painted. Leaving a part out can open a hole
 where nothing was painted behind it (a tunic with no chest under it), or leave
 the character in pieces; such a pair is not written, and the run says which
-ones were dropped and why.
+ones were dropped and why. A hole can also be a gap the picture should have:
+take a blouse off and the page shows between the arm and the waist. The tool
+cannot tell the two apart, so it drops anything over 0.4% of the character;
+after a look at what was dropped, "max_hole" in the map lets the real gaps in.
 
 Keep the output out of git: it is the artist's artwork.
 """
@@ -91,6 +103,7 @@ MIN_UNCOVER = 0.004     # a pair must uncover at least this share of the charact
 MIN_COVERED = 0.05      # a garment gets an only_ pair when at least this much of it is under other garments
 MIN_ALONE = 0.003       # a part gets an alone_ pair when it is at least this share of the character
 MAX_HOLE = 0.004        # a pair is dropped when leaving its parts out opens a hole larger than this share
+WHOLE = 0.98            # a part counts as fully visible when this share of what is painted of it shows
 MARGIN = 0.06           # page left round the character, as a share of its longer side
 DARK_PART = 70          # a part alone whose median brightness (0 to 255) is under this goes on the light page
 DARK_SHARE = 0.02       # so does a character with more than this share of near-black pixels
@@ -155,6 +168,33 @@ class Rig:
         want = ref.lower()
         return [l["index"] for l in self.layers if fnmatch.fnmatch(l["name"].strip().lower(), want)]
 
+    def keep(self, within=None, leave_out=()):
+        """Narrow the rig to one picture, before anything is planned.
+        within: (x0, x1) as shares of the canvas width; a layer stays when the
+        middle of what it paints lies between them (a file with two views side
+        by side). leave_out: layers that are not part of this picture (a spare
+        arm laid beside the body). Layer numbers do not change. Returns the
+        names of the layers dropped."""
+        gone = set()
+        for ref in leave_out or ():
+            hits = self.find(ref)
+            if not hits:
+                raise SystemExit("map: leave_out names a layer the rig does not have: %r" % ref)
+            gone.update(hits)
+        if within:
+            lo, hi = sorted(float(v) * self.W for v in within)
+            for l in self.layers:
+                a, x0, _ = self.crop(l)
+                cols = (a[..., 3] >= 128).sum(axis=0) if a.size else np.zeros(0, np.int64)
+                if not cols.sum():
+                    continue
+                mid = x0 + int(np.searchsorted(np.cumsum(cols), cols.sum() / 2.0))    # median: specks do not move it
+                if not lo <= mid <= hi:
+                    gone.add(l["index"])
+        dropped = [l["name"] for l in self.layers if l["index"] in gone]
+        self.layers = [l for l in self.layers if l["index"] not in gone]
+        return dropped
+
 
 def resolve(rig, mp):
     """The map's parts with their layers looked up: {name: {kind, layers, say, plural, arm}}."""
@@ -175,7 +215,8 @@ def resolve(rig, mp):
                 raise SystemExit("map: layer #%d is in two parts, %r and %r" % (i, taken[i], name))
             taken[i] = name
         parts[name] = {"kind": kind, "layers": idx, "say": spec.get("say") or "the " + name,
-                       "plural": bool(spec.get("plural")), "arm": bool(spec.get("arm"))}
+                       "plural": bool(spec.get("plural")), "arm": bool(spec.get("arm")),
+                       "alone": spec.get("alone", True) is not False}
     return parts
 
 
@@ -218,7 +259,16 @@ def plan(rig, parts, mp, alone=True):
     character = max(1, int((own0 >= 0).sum()))
     seen0 = seen(own0)
 
-    holes, apart = {}, {}
+    holes, apart, shows = {}, {}, {}
+    area = {}                                   # how much of each part is painted, shown or not
+    for n, p in parts.items():
+        whole = np.zeros((rig.H, rig.W), bool)
+        for l in rig.layers:
+            if l["index"] in p["layers"]:
+                a, x0, y0 = rig.crop(l)
+                if a.size:
+                    whole[y0:y0 + a.shape[0], x0:x0 + a.shape[1]] |= a[..., 3] >= 128
+        area[n] = int(whole.sum())
     least = max(1, int(0.01 * character))
     pieces0 = pieces(own0 >= 0, least)
 
@@ -228,6 +278,7 @@ def plan(rig, parts, mp, alone=True):
         after = seen(own)
         holes[tuple(hidden)] = hole(own0 >= 0, own >= 0)
         apart[tuple(hidden)] = pieces(own >= 0, least)
+        shows[tuple(hidden)] = after
         gain = {n: after.get(n, 0) - seen0.get(n, 0) for n in parts if n not in hide}
         return hidden, {n: g for n, g in gain.items() if g > 0}
 
@@ -235,11 +286,12 @@ def plan(rig, parts, mp, alone=True):
         return parts[n]["say"]
 
     pairs, dropped = [], []
+    most = float(mp.get("max_hole", MAX_HOLE))
 
     def add(name, kind, hide, text, hidden, gain):
         total = sum(gain.values())
         gap = holes.get(tuple(hidden), 0)
-        if gap > MAX_HOLE * character:
+        if gap > most * character:
             dropped.append({"name": name, "why": "leaves a hole of %.1f%% of the character where nothing is painted "
                                                  "behind %s" % (100.0 * gap / character, ", ".join(hide))})
             return
@@ -263,9 +315,12 @@ def plan(rig, parts, mp, alone=True):
         hidden, gain = uncovered([n])
         if sum(gain.values()) < MIN_UNCOVER * character:
             continue
-        target = max(gain, key=gain.get)
+        now = shows[tuple(hidden)]              # the fill's words promise the part under it whole: say so only when it is
+        clear = [t for t in sorted(gain, key=gain.get, reverse=True)
+                 if gain[t] >= MIN_UNCOVER * character and now.get(t, 0) >= WHOLE * area[t]]
         add("off_" + slug(n), "garment", [n],
-            peel.garment_prompt(say(target), [say(n)], [], False, plural=parts[target]["plural"]), hidden, gain)
+            peel.garment_prompt(say(clear[0]), [say(n)], [], False, plural=parts[clear[0]]["plural"]) if clear
+            else "Remove %s from this picture." % say(n) + peel.KEEP, hidden, gain)
 
     if len(garments) >= 2 and mp.get("base_body", True):       # "only X over the base body" needs a base body
         for g in garments:
@@ -305,22 +360,23 @@ def plan(rig, parts, mp, alone=True):
     if alone:
         every = [l["index"] for l in rig.layers]
         for n, p in parts.items():
-            mine = set(p["layers"])
-            whole = np.zeros((rig.H, rig.W), bool)
-            for l in rig.layers:
-                if l["index"] in mine:
-                    a, x0, y0 = rig.crop(l)
-                    if a.size:
-                        whole[y0:y0 + a.shape[0], x0:x0 + a.shape[1]] |= a[..., 3] >= 128
-            area = int(whole.sum())
-            if area < MIN_ALONE * character:
+            if not p.get("alone", True):
                 continue
-            behind = area - seen0.get(n, 0)         # what of it does not show in the picture
+            mine = set(p["layers"])
+            if area[n] < MIN_ALONE * character:
+                continue
+            behind = area[n] - seen0.get(n, 0)      # what of it does not show in the picture
             pairs.append({"name": "alone_" + slug(n), "kind": "part alone", "hide": ["everything but " + n],
                           "hidden": [i for i in every if i not in mine],
                           "text": peel.isolate_prompt(say(n), plural=p["plural"]),
                           "uncovers": int(behind), "share": round(behind / float(character), 4), "mostly": n})
 
+    skip = [slug(s) for s in mp.get("skip", [])]
+    unknown = [s for s in skip if s not in [p["name"] for p in pairs] + [q["name"] for q in dropped]]
+    if unknown:
+        raise SystemExit("map: skip names a pair this rig does not make: %s" % ", ".join(unknown))
+    dropped += [{"name": p["name"], "why": "left out by the map"} for p in pairs if p["name"] in skip]
+    pairs = [p for p in pairs if p["name"] not in skip]
     return pairs, {"character_px": character, "dropped": dropped,
                    "loose_layers": [l["name"] for l in rig.layers if l["index"] not in of]}
 
@@ -459,7 +515,7 @@ def check_rebuild(rig):
         return None
     a = np.asarray(Image.open(path).convert("RGBA")).astype(np.int32)
     b = np.asarray(rig.render()).astype(np.int32)
-    on = a[..., 3] > 128
+    on = (a[..., 3] > 128) & (b[..., 3] > 128)      # where both show: a rig narrowed to one view has less than its file
     return float(np.abs(a[..., :3] - b[..., :3])[on].mean()) if on.any() else 0.0
 
 
@@ -470,6 +526,8 @@ def main():
     s.add_argument("rig")
     s.add_argument("--out", required=True)
     s.add_argument("--cols", type=int, default=8)
+    s.add_argument("--within", type=float, nargs=2, metavar=("X0", "X1"),
+                   help="only the layers between these shares of the width (a file with two views side by side)")
     p = sub.add_parser("pairs", help="write the pairs")
     p.add_argument("rig")
     p.add_argument("--map", required=True)
@@ -483,6 +541,7 @@ def main():
 
     rig = Rig(args.rig)
     if args.cmd == "sheet":
+        rig.keep(within=args.within)
         sh = layer_sheet(rig, cols=args.cols)
         sh.save(args.out, quality=88)
         print("%d layers -> %s (%dx%d)" % (len(rig.layers), args.out, sh.width, sh.height))
@@ -491,6 +550,7 @@ def main():
         mp = json.load(f)
     page = None if args.page == "auto" else (
         PAGES.get(args.page) or tuple(int(args.page.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)))
+    left = rig.keep(mp.get("within"), mp.get("leave_out"))
     parts = resolve(rig, mp)
     pairs, info = plan(rig, parts, mp, alone=not args.no_alone)
     name = mp.get("rig") or os.path.basename(args.rig.rstrip("/\\"))
@@ -501,6 +561,8 @@ def main():
         print("  %-22s uncovers %5.1f%%%s" % (q["name"], 100 * q["share"], ("  (mostly %s)" % q["mostly"]) if q["mostly"] else ""))
     for q in info["dropped"]:
         print("  dropped %-14s %s" % (q["name"], q["why"]))
+    if left:
+        print("  not part of this picture (%d layers): %s" % (len(left), ", ".join(left[:12])))
     if info["loose_layers"]:
         print("  layers in no part (always shown): " + ", ".join(info["loose_layers"][:20]))
     if diff is not None and diff > 2.0:

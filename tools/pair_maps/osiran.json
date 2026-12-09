@@ -1,0 +1,52 @@
+{
+ "rig": "osiran",
+ "_about": "Osiran the owl, perched (Osiran.psd, its visible layers). Two layers share each talon name, so the layers are given by number.",
+ "base_wears": "",
+ "parts": {
+  "body": {
+   "kind": "body",
+   "layers": [
+    "#7",
+    "#6",
+    "#8"
+   ],
+   "say": "the body with the head and tail"
+  },
+  "near wing": {
+   "kind": "body",
+   "layers": [
+    "#14"
+   ],
+   "say": "the folded near wing"
+  },
+  "far wing": {
+   "kind": "body",
+   "layers": [
+    "#0"
+   ],
+   "say": "the far wing"
+  },
+  "near leg": {
+   "kind": "body",
+   "layers": [
+    "#10",
+    "#9",
+    "#11",
+    "#12",
+    "#13"
+   ],
+   "say": "the near leg with its talons"
+  },
+  "far leg": {
+   "kind": "body",
+   "layers": [
+    "#2",
+    "#1",
+    "#3",
+    "#4",
+    "#5"
+   ],
+   "say": "the far leg with its talons"
+  }
+ }
+}

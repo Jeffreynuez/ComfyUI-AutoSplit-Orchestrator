@@ -1,0 +1,137 @@
+{
+ "rig": "baberjo_side",
+ "_about": "Baberjo, side view (Baberjo_BaseIdle.psd, group 'Baberjo Side'). A whole base body is painted under the clothes. max_hole: with the blouse off, the page shows between the arms and the waist.",
+ "base_wears": "a plain red bandeau, plain red briefs and the dark wrist wraps",
+ "max_hole": 0.012,
+ "arms_show": "blouse",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Face",
+    "jaw",
+    "toung",
+    "lower teeth",
+    "upper teeth",
+    "eyeball",
+    "iris",
+    "lower eyelid",
+    "upper eyelid",
+    "eyebrow"
+   ]
+  },
+  "hair": {
+   "kind": "hair",
+   "layers": [
+    "Back Hair A*",
+    "Back Hair B*",
+    "Top Hair",
+    "Braid"
+   ],
+   "say": "the long grey hair"
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm copy 2",
+    "Right hand"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "left hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "Left Leg"
+   ]
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Right Leg Beads",
+    "Left Leg wrap"
+   ],
+   "say": "the beaded leg wraps",
+   "plural": true
+  },
+  "blouse": {
+   "kind": "garment",
+   "layers": [
+    "Dress copy"
+   ],
+   "say": "the cream blouse"
+  },
+  "sleeves": {
+   "kind": "garment",
+   "layers": [
+    "Right Sleeve",
+    "Left Sleeve"
+   ],
+   "say": "the cream sleeves",
+   "plural": true,
+   "arm": true
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Dress"
+   ],
+   "say": "the long cream skirt"
+  },
+  "tassels": {
+   "kind": "garment",
+   "layers": [
+    "Tassles"
+   ],
+   "say": "the red beaded cords at the waist",
+   "plural": true
+  },
+  "sash": {
+   "kind": "garment",
+   "layers": [
+    "Sash"
+   ],
+   "say": "the teal sash"
+  },
+  "belt": {
+   "kind": "garment",
+   "layers": [
+    "Belt"
+   ],
+   "say": "the leather belt"
+  },
+  "flask": {
+   "kind": "garment",
+   "layers": [
+    "Flask"
+   ],
+   "say": "the gourd flask"
+  },
+  "shawl": {
+   "kind": "garment",
+   "layers": [
+    "Hood"
+   ],
+   "say": "the dark red hooded shawl"
+  }
+ }
+}

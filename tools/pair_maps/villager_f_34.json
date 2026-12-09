@@ -1,0 +1,136 @@
+{
+ "rig": "villager_f_34",
+ "_about": "The female villager with the layers switched on in Villagers.psd, 3/4 view (the right-hand figure). A whole base body is painted under the clothes. The file names its layers by the viewer's left and right; the parts here are named by the character's own.",
+ "within": [
+  0.5,
+  1.0
+ ],
+ "base_wears": "a plain red bandeau and plain red briefs",
+ "max_hole": 0.012,
+ "arms_show": "top",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "FemaleHead_A"
+   ]
+  },
+  "hair": {
+   "kind": "hair",
+   "layers": [
+    "BackHair_A",
+    "FrontHair_A"
+   ],
+   "say": "the short dark hair with the red headband"
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Body"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "Left Hand"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm",
+    "Right Hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Left Leg"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg"
+   ]
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "LeftLegWrap_A",
+    "RightLegWrap_A"
+   ],
+   "say": "the teal leg wraps",
+   "plural": true
+  },
+  "arm wraps": {
+   "kind": "garment",
+   "layers": [
+    "LeftLowerArmWrap_A",
+    "RightLowerArmWrap_A",
+    "LeftLowerArmWrap_B",
+    "RightLowerArmWrap_B"
+   ],
+   "say": "the teal forearm wraps with their bead bracelets",
+   "plural": true,
+   "arm": true
+  },
+  "top": {
+   "kind": "garment",
+   "layers": [
+    "Shirt_A"
+   ],
+   "say": "the cream crop top"
+  },
+  "sleeves": {
+   "kind": "garment",
+   "layers": [
+    "LeftSleeve_A",
+    "RightSleeve_A"
+   ],
+   "say": "the cream sleeves",
+   "plural": true,
+   "arm": true
+  },
+  "apron": {
+   "kind": "garment",
+   "layers": [
+    "Waist_A"
+   ],
+   "say": "the white front apron"
+  },
+  "blue skirt": {
+   "kind": "garment",
+   "layers": [
+    "Waist_B"
+   ],
+   "say": "the pale blue hip skirt"
+  },
+  "red cloth": {
+   "kind": "garment",
+   "layers": [
+    "Waist_C"
+   ],
+   "say": "the long red loincloth"
+  },
+  "belt": {
+   "kind": "garment",
+   "layers": [
+    "Belt_A"
+   ],
+   "say": "the red cord belt"
+  },
+  "necklaces": {
+   "kind": "garment",
+   "layers": [
+    "Necklace_A",
+    "Neck;ace_B"
+   ],
+   "say": "the red choker and the bead necklace",
+   "plural": true
+  }
+ }
+}

@@ -1,0 +1,144 @@
+{
+ "rig": "baberjo_34",
+ "_about": "Baberjo, 3/4 view (Baberjo_BaseIdle.psd, group 'Baberjo 3/4'). A whole base body is painted under the clothes. max_hole: with the blouse off, the page shows between the arms and the waist.",
+ "base_wears": "a plain red bandeau, plain red briefs and the dark wrist wraps",
+ "max_hole": 0.012,
+ "arms_show": "blouse",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Face",
+    "mouth",
+    "lower teeth",
+    "upper teeth",
+    "upper lips",
+    "lower lips",
+    "nose",
+    "right eyebrow hair",
+    "left eyeball",
+    "left iris",
+    "left lower eyelid",
+    "left upper eyelid",
+    "left eyebrow",
+    "left eyebrow hair"
+   ]
+  },
+  "hair": {
+   "kind": "hair",
+   "layers": [
+    "Back Hair C",
+    "Back Hair A",
+    "Hair bottom",
+    "Hair mid",
+    "Hair top",
+    "Braid"
+   ],
+   "say": "the long grey hair"
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm",
+    "Right Arm copy"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "Left hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "Left Leg"
+   ]
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Right Leg wraps",
+    "Left Leg wraps"
+   ],
+   "say": "the beaded leg wraps",
+   "plural": true
+  },
+  "blouse": {
+   "kind": "garment",
+   "layers": [
+    "Dress copy 2"
+   ],
+   "say": "the cream blouse"
+  },
+  "sleeves": {
+   "kind": "garment",
+   "layers": [
+    "Right Sleeve",
+    "Left Sleeve"
+   ],
+   "say": "the cream sleeves",
+   "plural": true,
+   "arm": true
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Dress"
+   ],
+   "say": "the long cream skirt"
+  },
+  "tassels": {
+   "kind": "garment",
+   "layers": [
+    "Tastles"
+   ],
+   "say": "the red beaded cords at the waist",
+   "plural": true
+  },
+  "sash": {
+   "kind": "garment",
+   "layers": [
+    "Sash"
+   ],
+   "say": "the teal sash"
+  },
+  "belt": {
+   "kind": "garment",
+   "layers": [
+    "Belt"
+   ],
+   "say": "the leather belt"
+  },
+  "flask": {
+   "kind": "garment",
+   "layers": [
+    "Flask"
+   ],
+   "say": "the gourd flask"
+  },
+  "shawl": {
+   "kind": "garment",
+   "layers": [
+    "Hood",
+    "Behind Hood"
+   ],
+   "say": "the dark red hooded shawl"
+  }
+ }
+}

@@ -1,0 +1,119 @@
+{
+ "rig": "cultist_34",
+ "_about": "The cultist (Ellara), 3/4 view (Cultist.psd, the right-hand figure). No torso is painted under the tunic, so the tunic is the upper body and there is no base-body pair. The hair on the scalp is painted into the head, so the bun and back hair are a body part, not hair to remove. The file names its layers by the viewer's left and right; the parts here are named by the character's own.",
+ "within": [
+  0.5,
+  1.0
+ ],
+ "base_body": false,
+ "arms_show": "tunic",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Ellara Head*",
+    "Ellara Neck",
+    "Ellara Earring L",
+    "Ellara Earring R"
+   ],
+   "say": "the head and neck"
+  },
+  "hair bun": {
+   "kind": "body",
+   "layers": [
+    "Ellara Hairbun",
+    "Ellara Hair Back",
+    "Ellara Hairlock"
+   ],
+   "say": "the hair bun and the hair at the back"
+  },
+  "tunic": {
+   "kind": "body",
+   "layers": [
+    "Tunic"
+   ],
+   "say": "the dark grey tunic top"
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Male Left Arm"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Male Right Arm"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Male Left Leg"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "Male Right Leg"
+   ]
+  },
+  "sleeves": {
+   "kind": "garment",
+   "layers": [
+    "Left Sleeve",
+    "Right Sleeve"
+   ],
+   "say": "the short dark sleeves",
+   "plural": true,
+   "arm": true
+  },
+  "arm guards": {
+   "kind": "garment",
+   "layers": [
+    "Left Arm Wrap",
+    "Right Arm Wrap"
+   ],
+   "say": "the red and black forearm guards",
+   "plural": true,
+   "arm": true
+  },
+  "sandals": {
+   "kind": "garment",
+   "layers": [
+    "Left Sandal",
+    "Right Sandal"
+   ],
+   "say": "the strap sandals",
+   "plural": true
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Skirt"
+   ],
+   "say": "the long red skirt"
+  },
+  "robes": {
+   "kind": "garment",
+   "layers": [
+    "Tunic Robes"
+   ],
+   "say": "the dark robe panels over the skirt",
+   "plural": true
+  },
+  "scarf": {
+   "kind": "garment",
+   "layers": [
+    "Ellara Scarf",
+    "Ellara Scarf Back",
+    "Scarf",
+    "Scarf Behind",
+    "Moon Pin"
+   ],
+   "say": "the red scarf with its moon pin"
+  }
+ }
+}

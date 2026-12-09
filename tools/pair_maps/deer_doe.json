@@ -1,0 +1,50 @@
+{
+ "rig": "deer_doe",
+ "_about": "Forest doe, side view (Forest Deer.psd, group 'Doe'). Legs named near and far, as for the buck.",
+ "base_wears": "",
+ "parts": {
+  "body": {
+   "kind": "body",
+   "layers": [
+    "Doe Body*"
+   ],
+   "say": "the body with the head and neck"
+  },
+  "near front leg": {
+   "kind": "body",
+   "layers": [
+    "Front Left Leg"
+   ]
+  },
+  "near hind leg": {
+   "kind": "body",
+   "layers": [
+    "Back Left Leg Doe"
+   ]
+  },
+  "far front leg": {
+   "kind": "body",
+   "layers": [
+    "Front Right Leg Doe"
+   ]
+  },
+  "far hind leg": {
+   "kind": "body",
+   "layers": [
+    "Back Right Leg Doe"
+   ]
+  },
+  "tail": {
+   "kind": "body",
+   "layers": [
+    "Tail"
+   ]
+  },
+  "ear": {
+   "kind": "body",
+   "layers": [
+    "Front Ear"
+   ]
+  }
+ }
+}

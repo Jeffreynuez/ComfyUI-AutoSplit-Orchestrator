@@ -1,0 +1,141 @@
+{
+ "rig": "tego_34",
+ "_about": "Tego, 3/4 view (Tego.psd, the right-hand figure). A whole base body is painted under the clothes. The file names its layers by the viewer's left and right; the parts here are named by the character's own. max_hole: with the tunic off, the page shows between the left arm and the waist.",
+ "within": [
+  0.55,
+  1.0
+ ],
+ "base_wears": "plain red shorts and the red wrist bands",
+ "max_hole": 0.02,
+ "arms_show": "tunic",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Face",
+    "Earings"
+   ]
+  },
+  "hair": {
+   "kind": "hair",
+   "layers": [
+    "Hair"
+   ],
+   "say": "the dark hair"
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso"
+   ]
+  },
+  "right arm": {
+   "kind": "body",
+   "layers": [
+    "Left Arm",
+    "Left Hand"
+   ],
+   "arm": true
+  },
+  "left arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm",
+    "Right Hand"
+   ],
+   "arm": true
+  },
+  "right leg": {
+   "kind": "body",
+   "layers": [
+    "Left Leg"
+   ]
+  },
+  "left leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg"
+   ]
+  },
+  "shorts": {
+   "kind": "garment",
+   "layers": [
+    "Left Shorts",
+    "Center Shorts",
+    "Right Shorts"
+   ],
+   "say": "the black shorts",
+   "plural": true
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Skirt"
+   ],
+   "say": "the cream wrap skirt with the fur hem"
+  },
+  "tunic": {
+   "kind": "garment",
+   "layers": [
+    "Tunic"
+   ],
+   "say": "the open cream tunic with the red sash"
+  },
+  "pouch": {
+   "kind": "garment",
+   "layers": [
+    "Pouch"
+   ],
+   "say": "the leather belt pouch"
+  },
+  "medallion": {
+   "kind": "garment",
+   "layers": [
+    "Medallion"
+   ],
+   "say": "the gold medallion with its blue cloth"
+  },
+  "necklace": {
+   "kind": "garment",
+   "layers": [
+    "Necklace 3"
+   ],
+   "say": "the bead necklace"
+  },
+  "bicep bands": {
+   "kind": "garment",
+   "layers": [
+    "Left Bicep Band",
+    "Right Bicep Band"
+   ],
+   "say": "the bicep bands",
+   "plural": true,
+   "arm": true
+  },
+  "arm wraps": {
+   "kind": "garment",
+   "layers": [
+    "Left Arm Wrap",
+    "Right Arm Wrap",
+    "Left Arm Band",
+    "Right Arm Band"
+   ],
+   "say": "the red forearm wraps",
+   "plural": true,
+   "arm": true
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Left Leg Wrap",
+    "Right Leg Wrap",
+    "Left Leg Strap",
+    "Right Leg Strap",
+    "Left Ankle Beads",
+    "Right Ankle Beads"
+   ],
+   "say": "the red leg wraps with the ankle beads",
+   "plural": true
+  }
+ }
+}

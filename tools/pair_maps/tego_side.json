@@ -1,0 +1,121 @@
+{
+ "rig": "tego_side",
+ "_about": "Tego, side view (Tego.psd, the left-hand figure). The far arm is laid flat beside the body in the file; 'within' leaves it out. A side view shows one arm; the legs are named near and far.",
+ "within": [
+  0.3,
+  0.55
+ ],
+ "base_wears": "plain red shorts and the red wrist bands",
+ "arms_show": "tunic",
+ "parts": {
+  "head": {
+   "kind": "body",
+   "layers": [
+    "Side Face"
+   ]
+  },
+  "hair": {
+   "kind": "hair",
+   "layers": [
+    "Hair Side"
+   ],
+   "say": "the dark hair"
+  },
+  "torso": {
+   "kind": "body",
+   "layers": [
+    "Torso Side"
+   ]
+  },
+  "arm": {
+   "kind": "body",
+   "layers": [
+    "Right Arm Side",
+    "Right Hand Side"
+   ],
+   "arm": true
+  },
+  "near leg": {
+   "kind": "body",
+   "layers": [
+    "Right Leg Side"
+   ]
+  },
+  "far leg": {
+   "kind": "body",
+   "layers": [
+    "Left Leg Side copy"
+   ]
+  },
+  "shorts": {
+   "kind": "garment",
+   "layers": [
+    "Shorts Side"
+   ],
+   "say": "the black shorts",
+   "plural": true
+  },
+  "skirt": {
+   "kind": "garment",
+   "layers": [
+    "Tunic Skirt"
+   ],
+   "say": "the cream wrap skirt with the fur hem"
+  },
+  "tunic": {
+   "kind": "garment",
+   "layers": [
+    "Tunic Side",
+    "Right Sleeve Side"
+   ],
+   "say": "the open cream tunic with the red sash"
+  },
+  "pouch": {
+   "kind": "garment",
+   "layers": [
+    "Pouch Side"
+   ],
+   "say": "the leather belt pouch"
+  },
+  "medallion": {
+   "kind": "garment",
+   "layers": [
+    "Medallion Side"
+   ],
+   "say": "the gold medallion with its blue cloth"
+  },
+  "necklace": {
+   "kind": "garment",
+   "layers": [
+    "Necklace 3 Side"
+   ],
+   "say": "the bead necklace"
+  },
+  "bicep band": {
+   "kind": "garment",
+   "layers": [
+    "Bicep Bands Side"
+   ],
+   "say": "the bicep band",
+   "arm": true
+  },
+  "arm wrap": {
+   "kind": "garment",
+   "layers": [
+    "Right Arm Wrap Side"
+   ],
+   "say": "the red forearm wrap",
+   "arm": true
+  },
+  "leg wraps": {
+   "kind": "garment",
+   "layers": [
+    "Right Leg Wrap Side*",
+    "Right Leg Beads Side*",
+    "Right Leg Strap Side*"
+   ],
+   "say": "the red leg wraps with the ankle beads",
+   "plural": true
+  }
+ }
+}
