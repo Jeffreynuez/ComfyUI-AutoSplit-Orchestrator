@@ -84,6 +84,8 @@ class FakeProcessor:
 def _install_fakes(outdir):
     fp = types.ModuleType("folder_paths")
     fp.get_output_directory = lambda: outdir
+    fp.get_input_directory = lambda: os.path.join(outdir, "_input")
+    fp.get_user_directory = lambda: os.path.join(outdir, "_user")
     sys.modules["folder_paths"] = fp
     comfy = types.ModuleType("comfy")
     utils = types.ModuleType("comfy.utils")
@@ -215,8 +217,106 @@ def test_group_line_makes_one_part_from_several_labels():
     assert "GROUP 'waist wrap' = sash (0.70) + belt (0.25) + buckle (not found)" in report, report
     assert "Parts requested: 4" in report and meta["missing"] == [], (report, meta["missing"])
 
+    # shapes painted by hand: the torso as the user painted it (smaller than its label found),
+    # and a part of its own that no line names; the rest is found as before
+    import folder_paths
+    shapes_dir = os.path.join(folder_paths.get_input_directory(), "autosplit_shapes", "run3")
+    os.makedirs(shapes_dir)
+    mine = np.zeros((H, W), bool)
+    mine[100:140, 70:130] = True
+    patch = np.zeros((H, W), bool)
+    patch[150:160, 20:40] = True
+    for name, m in (("torso.png", mine), ("patch.png", patch)):
+        rgba = np.zeros((H, W, 4), np.uint8)
+        rgba[m] = (255, 80, 80, 200)
+        Image.fromarray(rgba, "RGBA").save(os.path.join(shapes_dir, name))
+    spec = json.dumps({"folder": "autosplit_shapes/run3", "shapes": [
+        {"label": "torso", "file": "torso.png"}, {"label": "knee patch", "file": "patch.png"},
+        {"label": "ghost", "file": "not_there.png"}]})
+    result = node.run_pipeline(
+        torch.from_numpy(img)[None], torch.from_numpy(np.repeat(depth[..., None], 3, 2))[None],
+        model, "hair\ntorso\nwaist wrap = sash + belt + buckle", "fake", "smoke",
+        padding=4, confidence_threshold=0.3, occlusion_threshold=0.15, mask_expand_pixels=4,
+        output_mode="alpha_mask", run_id="run3", depth_near="bright", user_shapes=spec)
+    report = result["result"][0]
+    meta = json.load(open(result["ui"]["autosplit"][0]["metadata"]))
+    tags = {p["tag"]: p for p in meta["parts"]}
+    assert tags["torso"]["area_px"] == int(mine.sum()) and "user_shape" in tags["torso"]["flags"], tags["torso"]
+    assert tags["knee patch"]["area_px"] == int(patch.sum()) and "user_shape" in tags["knee patch"]["flags"]
+    assert "user_shape" not in tags["waist wrap"]["flags"] and tags["waist wrap"]["area_px"] == int((SASH | BELT).sum())
+    assert "user shape 'torso': %d px painted, in place of the" % int(mine.sum()) in report and "could not read not_there.png" in report
+    rows = {r["label"]: r for r in json.load(open(result["ui"]["autosplit"][0]["check"]))["rows"]}
+    assert rows["torso"]["status"] == "ok" and rows["torso"]["note"] == "your shape, painted by hand", rows["torso"]
+    assert rows["knee patch"]["status"] == "ok" and rows["knee patch"]["file"]
+
+
+def test_part_list_node_asks_checks_and_keeps_the_best_list():
+    """The part list node with a scripted model in place of the API: every
+    round is a real split of the fake character, and the best list is kept."""
+    if torch is None:
+        print("torch missing - skipped")
+        return
+    out = tempfile.mkdtemp()
+    _install_fakes(out)
+    import nodes_partlist
+    img = np.full((H, W, 3), 0.3, np.float32)
+    img[FACE] = (0.86, 0.66, 0.55)
+    img[HAIR] = (0.1, 0.6, 0.4)
+    img[TORSO] = (0.82, 0.58, 0.47)
+    img[SASH] = (0.2, 0.7, 0.3)
+    img[BELT] = (0.35, 0.2, 0.1)
+    depth = np.zeros((H, W), np.float32)
+    depth[FACE | TORSO] = 0.6
+    model = {"processor": FakeProcessor(), "model": None, "device": "cpu", "dtype": torch.float32}
+    answers = ["<part_list>\nface\nhair\nwaist sash\nloincloth\n</part_list>",
+               "Reworded.\n<part_list>\nface\nhair\nwaist sash = sash\nbelt\n</part_list>",
+               "Added the body.\n<part_list>\nface\nhair\nwaist sash = sash\nbelt\ntorso\n</part_list>"]
+    calls = []
+
+    def scripted(key, model_id, system, messages, **kw):
+        calls.append((key, model_id, sum(1 for m in messages for b in m["content"] if isinstance(b, dict) and b.get("type") == "image")))
+        return {"content": [{"type": "text", "text": answers[len(calls) - 1]}], "usage": {"input_tokens": 900, "output_tokens": 100}}
+
+    real, old = nodes_partlist.core_agent.ask, os.environ.get("ANTHROPIC_API_KEY")
+    nodes_partlist.core_agent.ask = scripted
+    os.environ["ANTHROPIC_API_KEY"] = "sk-test-KEY"
+    try:
+        result = nodes_partlist.AutoSplitPartListClaude().run(
+            torch.from_numpy(img)[None], torch.from_numpy(np.repeat(depth[..., None], 3, 2))[None], model,
+            "claude-opus-5-5", 3, "", "", run_id="auto1")
+    finally:
+        nodes_partlist.core_agent.ask = real
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        if old is not None:
+            os.environ["ANTHROPIC_API_KEY"] = old
+    part_list, report, sheet = result["result"]
+    ui = result["ui"]["autosplit_partlist"][0]
+    assert [c[0] for c in calls] == ["sk-test-KEY"] * 3 and [c[2] for c in calls] == [1, 2, 3]     # the picture, then a sheet more each round
+    assert part_list == "face\nhair\nwaist sash = sash\nbelt\ntorso" and ui["best"] == 2 and ui["rounds"] == 3
+    assert sheet.shape[0] == 1 and sheet.shape[3] == 3
+    assert open(os.path.join(ui["folder"], "part_list.txt")).read().strip() == part_list
+    rec = json.load(open(os.path.join(ui["folder"], "agent.json")))
+    assert [r["bad"] for r in rec["rounds"]] == [2, 0, 0] and rec["rounds"][2]["left_over"] < rec["rounds"][1]["left_over"]
+    assert os.path.isfile(os.path.join(ui["body"], "check", "part_list_check.json")) and ui["body"].endswith("round_3")
+    log = open(os.path.join(ui["folder"], "progress.log")).read()
+    assert "round 1: 4 lines; 2 found nothing" in log and "kept the list of round 3 of 3" in log and "about $0.02" in log
+    assert "sk-test-KEY" not in report + log + json.dumps(rec)                 # the key is nowhere in what is written
+    # without a key the node says where to put one
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+    try:
+        nodes_partlist.AutoSplitPartListClaude().run(
+            torch.from_numpy(img)[None], torch.from_numpy(np.repeat(depth[..., None], 3, 2))[None], model,
+            "claude-opus-5-5", 1, "", "", run_id="auto2")
+        assert False, "should have raised"
+    except nodes_partlist.core_agent.AgentError as e:
+        assert os.path.join("_user", "autosplit", "anthropic_api_key.txt") in str(e)
+    finally:
+        if old is not None:
+            os.environ["ANTHROPIC_API_KEY"] = old
+
 
 if __name__ == "__main__":
     test_orchestrator_end_to_end()
     test_group_line_makes_one_part_from_several_labels()
+    test_part_list_node_asks_checks_and_keeps_the_best_list()
     print("smoke test passed")

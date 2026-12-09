@@ -40,9 +40,18 @@ except Exception as e:
     FILL_MAPPINGS = {}
     FILL_DISPLAY = {}
 
+# Part list written, checked and fixed by Claude (optional: needs an Anthropic API key; requires SAM3)
+try:
+    from .nodes_partlist import NODE_CLASS_MAPPINGS as PLIST_MAPPINGS
+    from .nodes_partlist import NODE_DISPLAY_NAME_MAPPINGS as PLIST_DISPLAY
+except Exception as e:
+    print("[AutoSplit] Part list node not loaded: %s" % e)
+    PLIST_MAPPINGS = {}
+    PLIST_DISPLAY = {}
+
 NODE_CLASS_MAPPINGS = {**SAM2_MAPPINGS, **SAM3_MAPPINGS, **MEXP_MAPPINGS, **LR_MAPPINGS, **HCROP_MAPPINGS,
-                       **FILL_MAPPINGS}
+                       **FILL_MAPPINGS, **PLIST_MAPPINGS}
 NODE_DISPLAY_NAME_MAPPINGS = {**SAM2_DISPLAY, **SAM3_DISPLAY, **MEXP_DISPLAY, **LR_DISPLAY, **HCROP_DISPLAY,
-                              **FILL_DISPLAY}
+                              **FILL_DISPLAY, **PLIST_DISPLAY}
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

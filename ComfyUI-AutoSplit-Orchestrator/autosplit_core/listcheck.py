@@ -7,7 +7,8 @@ character, "knee wrap" finds the whole shin on another. This module turns a
 split into an answer the user can read at a glance:
 
   rows()    a verdict per line of the part list:
-              ok    found
+              ok    found (or painted by the user: a hand-painted shape is
+                    taken as it is)
               low   found only on the second try at low confidence: look at it
               same  found, but it is the same pixels as another part (an eye,
                     its white and its iris may share theirs: a face rig's do)
@@ -85,6 +86,8 @@ def rows(items, character_px):
                 break
         if twin is not None:
             status, note = "same", "the same pixels as '%s': one of the two labels is wrong" % twin
+        elif "user_shape" in flags:
+            status, note = "ok", "your shape, painted by hand"
         elif "low_confidence" in flags:
             status, note = "low", "found only at low confidence: check that this is it"
         elif "group_piece_missing" in flags:

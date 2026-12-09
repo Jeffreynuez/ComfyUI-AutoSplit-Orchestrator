@@ -89,16 +89,35 @@ class FakeComfy:
     answers /history with the outputs those nodes report (or with none, as an
     older node package would)."""
     def __init__(self, cc, out, report_ui=True):
-        self.cc, self.out, self.report_ui, self.queued = cc, out, report_ui, []
-        cc.upload_image = lambda url, path: "uploaded.png"
+        self.cc, self.out, self.report_ui, self.queued, self.uploads = cc, out, report_ui, [], []
+        cc.upload_image = self.upload
         cc._post_json = self.post
         cc._get_json = self.get
         cc.time.sleep = lambda s: None
+
+    def upload(self, url, path, subfolder="", name=None):
+        name = name or os.path.basename(path)
+        self.uploads.append((subfolder, name, path))
+        return (subfolder + "/" + name) if subfolder else name
 
     def post(self, url, obj, timeout=120):
         wf = obj["prompt"]
         self.queued.append(wf)
         outputs = {}
+        agent = [k for k, n in wf.items() if n["class_type"] == self.cc.AGENT]
+        if agent:       # the part list node: two rounds, the second kept
+            i = wf[agent[0]]["inputs"]
+            folder = os.path.join(self.out, i["output_directory"], i["run_id"])
+            body = _body_pass(os.path.join(folder, "round_2"))
+            text = "torso\nface\nleft arm\nbelt"
+            with open(os.path.join(folder, "progress.log"), "w") as f:
+                f.write("round 1: 4 lines; 2 found nothing\nround 2: 4 lines; 1 found nothing\n")
+            json.dump({"best": 1, "part_list": text, "rounds": [{"folder": "x"}, {"folder": body}]},
+                      open(os.path.join(folder, "agent.json"), "w"))
+            ui = {"autosplit_partlist": [{"part_list": text, "folder": folder, "best": 1, "rounds": 2, "body": body}]}
+            self.entry = {"status": {"completed": True, "status_str": "success"},
+                          "outputs": {agent[0]: ui} if self.report_ui else {"9": {"images": []}}}
+            return {"prompt_id": "pid1"}
         body_k = self.cc.body_orchestrator(wf)
         body = os.path.join(self.out, wf[body_k]["inputs"]["output_directory"], wf[body_k]["inputs"]["run_id"])
         _body_pass(body)
@@ -147,6 +166,54 @@ def test_the_check_run_is_the_body_split_alone_with_the_users_list():
     assert folders["face"] is None and only[body]["inputs"]["part_labels"] == wf[body]["inputs"]["part_labels"]   # empty box: the starter list
     for n in only.values():     # nothing left pointing at a node that was dropped
         assert all(str(v[0]) in only for v in n["inputs"].values() if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int))
+
+
+def test_hand_painted_shapes_are_sent_and_named_to_the_body_split():
+    cc = _client()
+    with tempfile.TemporaryDirectory() as out:
+        fake = FakeComfy(cc, out)
+        spec = json.loads(cc.upload_shapes("http://x", [("left arm", "a.png"), ("Left/Arm", "b.png"), ("belt", "c.png")], "run 7"))
+        assert spec["folder"] == "autosplit_shapes/run_7"
+        assert [(s["label"], s["file"]) for s in spec["shapes"]] == [("left arm", "left_arm.png"), ("Left/Arm", "Left_Arm_.png"), ("belt", "belt.png")]
+        assert [(u[0], u[1]) for u in fake.uploads] == [("autosplit_shapes/run_7", "left_arm.png"), ("autosplit_shapes/run_7", "Left_Arm_.png"),
+                                                       ("autosplit_shapes/run_7", "belt.png")]
+        assert cc.upload_shapes("http://x", [], "r") == ""
+        wf = json.load(open(WORKFLOW, encoding="utf-8"))
+        body = cc.body_orchestrator(wf)
+        with_shapes, _ = cc.prepare(json.loads(json.dumps(wf)), "pic.png", "", "r1", user_shapes=json.dumps(spec))
+        assert json.loads(with_shapes[body]["inputs"]["user_shapes"])["shapes"][0]["label"] == "left arm"
+        assert all("user_shapes" not in n["inputs"] for k, n in with_shapes.items() if k != body)     # the facial pass gets none
+        stale = json.loads(json.dumps(wf))
+        stale[body]["inputs"]["user_shapes"] = "left over from an earlier run"
+        without, _ = cc.prepare(stale, "pic.png", "", "r2")
+        assert "user_shapes" not in without[body]["inputs"]
+        # a run with shapes uploads them and says so
+        said = []
+        cc.run_check("http://x", WORKFLOW, "pic.png", "torso", out, progress=said.append, run_id="c9", shapes=[("torso", "t.png")])
+        assert fake.uploads[-1][:2] == ("autosplit_shapes/c9", "torso.png") and "sent 1 hand-painted shape" in said
+        assert json.loads(fake.queued[-1][body]["inputs"]["user_shapes"])["folder"] == "autosplit_shapes/c9"
+
+
+def test_auto_detect_runs_the_part_list_node_in_the_body_splits_place():
+    for report_ui in (True, False):
+        cc = _client()
+        wf = json.load(open(WORKFLOW, encoding="utf-8"))
+        body = cc.body_orchestrator(wf)
+        auto, rel = cc.prepare_autodetect(json.loads(json.dumps(wf)), "pic.png", " head\ncape ", "a1", rounds=2, notes="one pack")
+        kinds = sorted(n["class_type"] for n in auto.values())
+        assert cc.AGENT in kinds and cc.ORCHESTRATOR not in kinds and cc.FILL not in kinds and "LoadImage" in kinds
+        a = auto["autodetect"]["inputs"]
+        assert (a["image"], a["depth_map"], a["sam3_model"]) == tuple(wf[body]["inputs"][k] for k in ("image", "depth_map", "sam3_model"))
+        assert a["model"] == "claude-opus-5-5" and a["rounds"] == 2 and a["starting_list"] == "head\ncape" and a["notes"] == "one pack"
+        assert a["lr_convention"] == wf[body]["inputs"]["lr_convention"] and a["run_id"] == "a1" and rel.endswith("a1")
+        assert "api_key" not in json.dumps(auto).lower()            # the key is never part of a workflow
+        with tempfile.TemporaryDirectory() as out:
+            FakeComfy(cc, out, report_ui)
+            said = []
+            res = cc.run_autodetect("http://x", WORKFLOW, "pic.png", "", out, progress=said.append, run_id="a2")
+            assert res["part_list"] == "torso\nface\nleft arm\nbelt" and (res["rounds"], res["best"]) == (2, 1)
+            assert [r["label"] for r in res["check"]["rows"]] == ["torso", "face", "left arm", "belt"]
+            assert "  round 1: 4 lines; 2 found nothing" in said and "  round 2: 4 lines; 1 found nothing" in said
 
 
 def test_a_check_and_a_whole_run_come_back_from_comfyui_with_their_folders():
@@ -220,6 +287,22 @@ def test_a_find_is_shown_as_a_hole_in_a_veil_with_a_ring_round_it():
 class _Node:
     def __init__(self, doc, name, kind):
         self.doc, self._name, self.kind, self.children, self.parent, self._visible, self.pixels = doc, name, kind, [], None, True, None
+        self.canvas = np.zeros((doc.h, doc.w, 4), np.uint8)     # blue, green, red, alpha
+        self.opacity = 255
+
+    def type(self):
+        return "grouplayer" if self.kind == "group" else self.kind
+
+    def setOpacity(self, v):
+        self.opacity = v
+
+    def bounds(self):
+        from PyQt5.QtCore import QRect
+        ys, xs = np.nonzero(self.canvas[..., 3])
+        return QRect(int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)) if len(xs) else QRect()
+
+    def pixelData(self, x, y, w, h):
+        return QByteArray(self.canvas[y:y + h, x:x + w].tobytes())
 
     def name(self):
         return self._name
@@ -245,6 +328,7 @@ class _Node:
     def setPixelData(self, data, x, y, w, h):
         assert len(bytes(data)) == w * h * 4, (len(bytes(data)), w, h)
         self.pixels = (x, y, w, h)
+        self.canvas[y:y + h, x:x + w] = np.frombuffer(bytes(data), np.uint8).reshape(h, w, 4)
 
 
 class _Doc:
@@ -278,6 +362,9 @@ class _Doc:
 
     def createGroupLayer(self, name):
         return _Node(self, name, "group")
+
+    def setActiveNode(self, node):
+        self.active = node
 
     def refreshProjection(self):
         pass
@@ -391,11 +478,50 @@ def test_the_docker_checks_a_list_shows_a_find_and_brings_the_filled_parts_in():
             d.on_row(d.rows.item(1))            # a line that found nothing: no layer, and the reason
             assert ad.HIGHLIGHT_LAYER not in [n.name() for n in doc.root.children] and "try another word" in d.info.text()
 
+            # Edit shape: the clicked line's find on a see-through layer of its own, ready to paint
+            d.on_row(d.rows.item(2))
+            d.rows.setCurrentRow(2)             # left arm, found at low confidence
+            d.on_edit_shape()
+            shapes = doc.root.children[-1]
+            assert shapes.name() == ad.SHAPES_GROUP and shapes.opacity == ad.SHAPES_OPACITY
+            assert ad.HIGHLIGHT_LAYER not in [n.name() for n in doc.root.children]
+            arm = shapes.children[0]
+            assert arm.name() == "left arm" and arm.pixels == (140, 100, 30, 90) and doc.active is arm
+            assert int((arm.canvas[..., 3] > 0).sum()) == 30 * 90
+            d.on_edit_shape()                   # a second click makes no second layer
+            assert len(shapes.children) == 1 and "already a layer" in d.info.text()
+            d.rows.setCurrentRow(1)             # belt found nothing: an empty layer to paint the part by hand
+            d.on_edit_shape()
+            assert [n.name() for n in shapes.children] == ["left arm", "belt"] and not shapes.children[1].canvas.any()
+            d.rows.setCurrentRow(0)             # what no line found is not a line
+            d.on_edit_shape()
+            assert len(shapes.children) == 2
+
+            # the user grows the arm with a brush; the next check sends that shape and leaves the empty one to its label
+            arm.canvas[190:210, 140:170] = (90, 200, 40, 255)
+            n_up = len(sys.modules["autosplit_studio.comfy_client"]._post_json.__self__.uploads)
+            d.on_check()
+            _wait(d)
+            fake = sys.modules["autosplit_studio.comfy_client"]._post_json.__self__
+            assert doc.exports[-1] == ["Background"], doc.exports          # the shapes are not in the picture that is split
+            assert shapes.visible()                                         # and are shown again afterwards
+            sent = [u for u in fake.uploads[n_up:] if u[0].startswith("autosplit_shapes/")]     # beside the picture itself
+            assert [u[1] for u in sent] == ["left_arm.png"], fake.uploads[n_up:]
+            png = np.asarray(Image.open(sent[0][2]))
+            assert png.shape == (300, 200, 4) and int((png[..., 3] > 0).sum()) == 30 * 110
+            body_k = cc.body_orchestrator(fake.queued[-1])
+            assert json.loads(fake.queued[-1][body_k]["inputs"]["user_shapes"])["shapes"] == [{"label": "left arm", "file": "left_arm.png"}]
+            assert any("shape 'belt' is empty" in ln for ln in d.log.toPlainText().splitlines())
+            arm.setVisible(False)               # a hidden shape is not used
+            assert d._collect_shapes(doc) == []
+            arm.setVisible(True)
+
             # the whole run: the highlight is not in the exported picture; the parts come in as layers
             d.on_row(d.rows.item(2))
             d.on_split()
             _wait(d)
             assert doc.exports[-1] == ["Background"], doc.exports
+            assert fake.uploads[-1][1] == "left_arm.png"                    # the run uses the painted shape too
             group = doc.root.children[-1]
             assert group.name() == ad.PARTS_GROUP and group.kind == "group"
             names = [n.name() for n in group.children]
@@ -408,6 +534,20 @@ def test_the_docker_checks_a_list_shows_a_find_and_brings_the_filled_parts_in():
             d.on_split()
             _wait(d)
             assert doc.exports[-1] == ["Background"] and [n.name() for n in doc.root.children].count(ad.PARTS_GROUP) == 2
+
+            # Auto-detect: Claude's list lands in the box, what was typed before is kept in the log,
+            # and the verdicts of the list that was kept are shown
+            d.list_edit.setPlainText("torso\nmy own line")
+            d.on_autodetect()
+            _wait(d)
+            assert d.list_edit.toPlainText() == "torso\nface\nleft arm\nbelt" and doc.notes[ad.ANNOTATION] == b"torso\nface\nleft arm\nbelt"
+            assert "    my own line" in d.log.toPlainText().splitlines() and "round 2: 4 lines; 1 found nothing" in d.log.toPlainText()
+            assert fake.queued[-1]["autodetect"]["inputs"]["starting_list"] == "torso\nmy own line"
+            assert "kept the list of round 2 of 2" in d.info.text() and d.rows.count() == 5 and d.btn_auto.isEnabled()
+            d.list_edit.setPlainText(d._starter_list())             # the untouched starter list is not a start to build on
+            d.on_autodetect()
+            _wait(d)
+            assert fake.queued[-1]["autodetect"]["inputs"]["starting_list"] == ""
 
             # another document: its own list (here none yet, so the starter list)
             other = _Doc(200, 300, os.path.join(out, "villain.png"))

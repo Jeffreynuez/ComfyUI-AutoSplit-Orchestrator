@@ -1913,6 +1913,155 @@ def test_the_part_list_check_says_what_every_line_found():
     assert [r["status"] for r in rws] == ["ok", "ok", "same", "same"]
 
 
+def test_a_painted_shape_takes_the_place_of_what_its_label_found():
+    import json, tempfile
+    from PIL import Image
+    from autosplit_core import shapes
+    H, W = 60, 80
+    found, cut = rect(H, W, 10, 40, 10, 40), rect(H, W, 10, 20, 10, 40)
+    items = [dict(_item("left arm", found, 0.31, ["low_confidence", "lr_overlap"]), cut_mask=cut),
+             _item("belt", None, 0.0, ["not_detected"]), _item("torso", rect(H, W, 0, 60, 30, 80), 0.9)]
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "shapes"))
+        arm = np.zeros((H, W, 4), np.uint8)
+        arm[10:50, 10:30] = (40, 200, 90, 255)          # painted solid
+        arm[50:55, 10:30] = (40, 200, 90, 60)           # a faint stroke: not part of the shape
+        Image.fromarray(arm, "RGBA").save(os.path.join(d, "shapes", "left_arm.png"))
+        Image.fromarray((rect(H, W, 28, 34, 30, 70) * 255).astype(np.uint8), "L").save(os.path.join(d, "shapes", "belt.png"))   # no alpha: brightness
+        Image.fromarray(np.zeros((30, 40, 4), np.uint8), "RGBA").save(os.path.join(d, "shapes", "empty.png"))
+        Image.fromarray((rect(30, 40, 0, 15, 0, 20) * 255).astype(np.uint8), "L").save(os.path.join(d, "shapes", "half.png"))       # half size
+        spec = json.dumps({"folder": "shapes", "shapes": [
+            {"label": "Left Arm", "file": "left_arm.png"}, {"label": "belt", "file": "belt.png"},
+            {"label": "torso", "file": "empty.png"}, {"label": "cape", "file": "half.png"}, {"label": "hat", "file": "nope.png"}]})
+        painted, notes = shapes.load(spec, d, (H, W))
+    assert set(painted) == {"Left Arm", "belt", "cape"} and int(painted["Left Arm"].sum()) == 40 * 20
+    assert int(painted["cape"].sum()) == 30 * 40                        # resized to the picture
+    assert any("'torso' is empty" in n for n in notes) and any("could not read nope.png" in n for n in notes)
+    out, notes = shapes.apply(items, painted)
+    by = {it["name"]: it for it in out}
+    assert [it["name"] for it in out] == ["left arm", "belt", "torso", "cape"]      # the list's own order, new parts after it
+    assert (by["left arm"]["mask"] == painted["Left Arm"]).all() and by["left arm"]["flags"] == ["user_shape"]
+    assert "cut_mask" not in by["left arm"] and by["left arm"]["score"] == 1.0
+    assert by["belt"]["mask"].sum() == 6 * 40 and by["belt"]["flags"] == ["user_shape"]          # a line that had found nothing
+    assert by["torso"]["flags"] == [] and by["cape"]["flags"] == ["user_shape"]
+    assert any("'cape': a part of its own" in n for n in notes)
+    assert shapes.load("not json", "", (H, W))[0] == {} and shapes.apply(items, {}) == (items, [])
+    # the part list check takes a painted shape as found
+    from autosplit_core import listcheck
+    rws = {r["label"]: r for r in listcheck.rows(out, 2000)}
+    assert rws["left arm"]["status"] == "ok" and rws["left arm"]["note"] == "your shape, painted by hand"
+
+
+def test_a_part_list_is_written_checked_and_fixed_by_a_model():
+    import io, json, tempfile, urllib.error
+    from autosplit_core import partlist_agent as ag
+    # what counts as the list in an answer
+    assert ag.parse_list("Here.\n<part_list>\n- face\n2. Hair \n# a comment\n\nleaf cloak = cape + leaves.\nface\n```\n</part_list> bye") == \
+        ["face", "Hair", "leaf cloak = cape + leaves"]
+    assert ag.parse_list("no tags here\nface") == []
+
+    picture = np.full((40, 60, 3), 200, np.uint8)
+    answers = [
+        "First try.\n<part_list>\nhead\nleaf cloak\nhair sticks\n</part_list>",
+        "Cloak reworded.\n<part_list>\nhead\nleaf cloak = cape + leaves\nhair sticks = chopsticks\n</part_list>",
+        "Sticks dropped.\n<part_list>\nhead\nleaf cloak = cape + leaves\n</part_list>",
+    ]
+    seen = []
+
+    def model(system, messages):
+        seen.append(json.loads(json.dumps(messages)))      # the conversation as it stood at this call
+        text = answers[len(seen) - 1]
+        return {"content": [{"type": "thinking", "thinking": "hm", "signature": "sig%d" % len(seen)}, {"type": "text", "text": text}],
+                "usage": {"input_tokens": 1000, "output_tokens": 200}}
+
+    def check(text):
+        rows = [{"label": ln.split("=")[0].strip(), "status": "none" if ln in ("leaf cloak", "hair sticks", "hair sticks = chopsticks") else "ok"}
+                for ln in text.splitlines()]
+        left = 0.47 if "leaf cloak" in text.splitlines() else 0.02
+        return {"rows": rows, "left_over": left, "report": ["PART LIST CHECK", "  none ..."], "sheet": Image.new("RGB", (30, 20), (9, 9, 9))}
+
+    from PIL import Image
+    said = []
+    out = ag.detect(picture, check, model, rounds=5, start="head\nmy cloak", notes="the pack is one part", log=said.append)
+    assert len(seen) == 3 and out["best"] == 2 and out["part_list"] == "head\nleaf cloak = cape + leaves"     # stopped when nothing was left to fix
+    assert [(r["bad"], r["left_over"]) for r in out["rounds"]] == [(2, 0.47), (1, 0.02), (0, 0.02)]
+    assert out["usage"] == {"input_tokens": 3000, "output_tokens": 600} and abs(ag.cost("claude-opus-5-5", out["usage"]) - 0.024) < 1e-9
+    assert ag.cost("some-other-model", out["usage"]) is None
+    first = seen[0][0]["content"]
+    assert first[0]["type"] == "image" and "my cloak" in first[1]["text"] and "the pack is one part" in first[1]["text"]
+    # the model's turn goes back as it came (its thinking with it), then the check: the sheet and the verdicts
+    assert seen[1][1] == {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm", "signature": "sig1"},
+                                                           {"type": "text", "text": answers[0]}]}
+    assert [b["type"] for b in seen[1][2]["content"]] == ["image", "text"] and "PART LIST CHECK" in seen[1][2]["content"][1]["text"]
+    assert len(said) == 3 and said[0].startswith("round 1: 3 lines; 2 found nothing")
+    # one round is one look, with no check sent back; the best round wins even when it is not the last
+    seen.clear()
+    assert len(ag.detect(picture, check, model, rounds=1, log=lambda m: None)["rounds"]) == 1 and len(seen) == 1
+    seen.clear()
+    answers[2] = "Worse.\n<part_list>\nhead\nleaf cloak\n</part_list>"
+    worse = ag.detect(picture, lambda t: dict(check(t), left_over=0.2 if "sticks" not in t else 0.05), model, rounds=3, log=lambda m: None)
+    assert worse["best"] == 1 and "chopsticks" in worse["part_list"]
+    # an answer without a list is asked for once more, then given up on
+    seen.clear()
+    answers[0] = answers[1] = "I would rather chat."
+    try:
+        ag.detect(picture, check, model, rounds=2, log=lambda m: None)
+        assert False, "should have raised"
+    except ag.AgentError as e:
+        assert "no part list" in str(e) and len(seen) == 2 and "could not find the list" in seen[1][-1]["content"][0]["text"]
+
+    # the key: from the environment, else from a file; never from a workflow
+    old = os.environ.pop(ag.KEY_ENV, None)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                ag.read_key([d])
+                assert False
+            except ag.AgentError as e:
+                assert os.path.join(d, ag.KEY_FILE) in str(e)
+            with open(os.path.join(d, ag.KEY_FILE), "w", encoding="utf-8-sig") as f:
+                f.write("  sk-file-key\r\n")
+            assert ag.read_key(["/nowhere", d]) == "sk-file-key"
+            os.environ[ag.KEY_ENV] = "sk-env-key"
+            assert ag.read_key([d]) == "sk-env-key"
+    finally:
+        os.environ.pop(ag.KEY_ENV, None)
+        if old is not None:
+            os.environ[ag.KEY_ENV] = old
+
+    # the call itself: the key goes in a header, an error comes back as the API's own words, without the key
+    sent = {}
+
+    class Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def ok(req, timeout=0):
+        sent["headers"], sent["body"] = {k.lower(): v for k, v in req.header_items()}, json.loads(req.data)
+        return Reply(json.dumps({"content": [{"type": "text", "text": "hi"}], "usage": {}}).encode())
+
+    def refused(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"error": {"message": "invalid x-api-key"}}'))
+
+    real = ag.urllib.request.urlopen
+    try:
+        ag.urllib.request.urlopen = ok
+        res = ag.ask("sk-secret", "claude-opus-5-5", "sys", [{"role": "user", "content": "x"}])
+        assert ag.answer_text(res) == "hi" and sent["headers"]["x-api-key"] == "sk-secret" and sent["headers"]["anthropic-version"] == ag.API_VERSION
+        assert sent["body"]["model"] == "claude-opus-5-5" and sent["body"]["system"] == "sys" and "sk-secret" not in json.dumps(sent["body"])
+        ag.urllib.request.urlopen = refused
+        try:
+            ag.ask("sk-secret", "claude-opus-5-5", "sys", [])
+            assert False
+        except ag.AgentError as e:
+            assert "refused the key" in str(e) and "sk-secret" not in str(e)
+    finally:
+        ag.urllib.request.urlopen = real
+
+
 def test_a_wash_goes_on_from_the_colours_round_a_hole_without_a_seam():
     H, W = 80, 120
     rgb = np.zeros((H, W, 3), np.uint8)

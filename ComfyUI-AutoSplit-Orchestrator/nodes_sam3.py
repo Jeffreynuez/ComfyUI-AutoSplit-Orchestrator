@@ -26,6 +26,7 @@ try:
     from .autosplit_core import sides as core_sides
     from .autosplit_core import labels as core_labels
     from .autosplit_core import listcheck as core_listcheck
+    from .autosplit_core import shapes as core_shapes
     from .autosplit_core import rigfill as core_rigfill
 except ImportError:  # imported outside the package (tests, tools)
     from autosplit_core import masks as core_masks
@@ -33,6 +34,7 @@ except ImportError:  # imported outside the package (tests, tools)
     from autosplit_core import sides as core_sides
     from autosplit_core import labels as core_labels
     from autosplit_core import listcheck as core_listcheck
+    from autosplit_core import shapes as core_shapes
     from autosplit_core import rigfill as core_rigfill
 
 
@@ -169,6 +171,10 @@ class AutoSplitOrchestratorSAM3:
                 "crop_transform": ("STRING", {
                     "forceInput": True,
                     "tooltip": "Wire from Head Crop + Upscale 'transform' on the facial pass so part positions are written in full-image coordinates."
+                }),
+                "user_shapes": ("STRING", {
+                    "default": "", "multiline": True,
+                    "tooltip": "Shapes painted by hand, used in place of what a label found. JSON: {\"folder\": \"<folder in ComfyUI's input folder>\", \"shapes\": [{\"label\": \"left arm\", \"file\": \"left_arm.png\"}]}. Each file is the size of the picture; its alpha (or brightness) is the shape. A label that is a line of the part list gets this shape; any other label becomes a part of its own. The Krita plugin fills this in from its 'part shapes' layers. Leave empty to use none."
                 }),
                 "save_group_pieces": ("BOOLEAN", {
                     "default": False,
@@ -1008,7 +1014,8 @@ class AutoSplitOrchestratorSAM3:
                      write_metadata_sidecar=True,
                      florence2_model=None, run_id="", depth_near="bright",
                      character_facing="front", order_method="evidence",
-                     crop_transform="", retry_confidence=0.2, save_group_pieces=False, list_check=True):
+                     crop_transform="", retry_confidence=0.2, save_group_pieces=False, list_check=True,
+                     user_shapes=""):
         """
         Phase 1    segment every label (SAM 3, all instances kept)
         Phase 1.5  name bilateral pairs from geometry, split hair by depth
@@ -1254,10 +1261,21 @@ class AutoSplitOrchestratorSAM3:
         rgb_u8 = (image[0].cpu().numpy()[..., :3] * 255).clip(0, 255).astype(np.uint8) if (groups and cuts) else None
         items, group_notes = core_labels.merge_groups(items, groups, cuts, plain, rgb=rgb_u8)
 
+        # shapes painted by hand: a line's own shape, in place of what its label found
+        shape_notes = []
+        if (user_shapes or "").strip():
+            painted, shape_notes = core_shapes.load(user_shapes, folder_paths.get_input_directory(), (H_img, W_img))
+            items, more = core_shapes.apply(items, painted)
+            shape_notes += more
+            for n in shape_notes:
+                print("[AutoSplit-SAM3] " + n)
+
         # ------------------------------------------------------------------
         # Phase 2: clean, order, save
         # ------------------------------------------------------------------
         for it in items:
+            if it["mask"] is not None and core_shapes.FLAG in it["flags"]:
+                continue        # painted by the user: taken as it is
             if it["mask"] is not None:
                 if it.get("group"):
                     # a joined part: its islands were judged piece by piece (labels.join_pieces),
@@ -1360,7 +1378,7 @@ class AutoSplitOrchestratorSAM3:
             pbar.update(0)
 
         missing = [it["name"] for it in items if it["mask"] is None]
-        report_lines += group_notes
+        report_lines += group_notes + shape_notes
         for it in items:
             flag_txt = (" [%s]" % ", ".join(it["flags"])) if it["flags"] else ""
             if it["mask"] is None:

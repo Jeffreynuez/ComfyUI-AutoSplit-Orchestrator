@@ -74,3 +74,6 @@ Reference/
 node_modules/
 package-lock.json
 package.json
+
+# ---- An API key never belongs in the repo (the part list node reads it from ComfyUI/user/autosplit/) ----
+anthropic_api_key.txt

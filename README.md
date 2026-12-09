@@ -57,10 +57,11 @@ A worked example is committed in [`examples/salena/`](examples/salena/): the 27 
 |---|---|
 | `ComfyUI-AutoSplit-Orchestrator/` | The custom ComfyUI nodes: `AutoSplitOrchestratorSAM3` (the main orchestrator), `HeadCropUpscale`, `AutoSplitFillKlein` (the hidden-area fill), `AsymmetricMaskExpand`, `SplitLeftRight`, and the legacy SAM 2 orchestrator. |
 | `ComfyUI-AutoSplit-Orchestrator/autosplit_core/` | The logic the nodes use, free of ComfyUI so it can be tested on its own: mask cleanup, left/right assignment, evidence-based draw order, facial merge, pixel ownership (`ownership.py`, `gaps.py`, `extras.py`), fill planning (`peel.py`), rigging rules (`rigfill.py`), the fill merge (`fillmerge.py`) and the rest-pose check (`checks.py`). |
-| `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with the part list, **Check part list**, **Split and fill**, **Export to Spine** and **Generate Skin**. Standard library and Krita's own Qt only, so it runs in Krita's bundled Python with nothing to install. `highlight.py` draws a line's find on the canvas. |
+| `krita_plugin/autosplit_studio/` | The Krita plugin: a docker with the part list, **Auto-detect parts**, **Check part list**, **Edit shape**, **Split and fill**, **Export to Spine** and **Generate Skin**. Standard library and Krita's own Qt only, so it runs in Krita's bundled Python with nothing to install. `highlight.py` draws a line's find on the canvas. |
 | `krita_plugin/autosplit_studio/comfy_client.py` | The ComfyUI client every entry point shares: upload, put the part list in, queue with a run id, wait, read the check and the run's parts, place them, order them. |
 | `2D_Character_AutoSplit_SAM3.json` | The ComfyUI workflow in API format. |
 | `2D_Character_AutoSplit_Rig.json` | The whole process in one workflow (API format): body split, head crop, facial split with the face-rig list, hidden-area fill and face rig. Its body list is a starter: the body's own parts, with a line to add for each thing the character wears. |
+| `2D_Character_AutoSplit_PartList_Claude.json` | Optional: Claude writes the part list (look, check, fix). Needs an Anthropic API key; see "Auto-detect parts". |
 | `comfy_autosplit_test.py` | Runs a split from a terminal, without Krita. |
 | `spine_export.py` | Writes a Spine project from a run (`--run-id`, or `--body` / `--face` folders). |
 | `tools/` | Ground truth from a layered PSD (`gt_from_psd.py`) or from a Spine rig (`spine_pose.js`, `gt_from_spine.py`), scoring (`evaluate.py`, `part_diff.py`), the exploded-view sheet above (`wiggle.py`), the fill from a terminal (`run_fill.py`, `peel_plan.py`, `peel_merge.py`), the rest-pose check (`rest_check.py`), adding the fill group to a workflow (`add_fill_group.py`), offline re-ordering of old runs (`reorder_run.py`), and `link_dev_install.cmd`. |
@@ -112,10 +113,29 @@ Open a flat character image in Krita (8-bit RGB) and open the **AutoSplit Studio
 
 1. **Write the part list.** The box starts with the body (face, hair, neck, arms, hands, legs, feet); add one line for each thing the character wears. `name = a + b` joins what two labels find into one part, ` - c` cuts something away. The list is kept with the document (inside a `.kra`; for other files it is remembered on this computer).
 2. **Check part list.** About 15 seconds. Every line comes back with a verdict: `ok`; `low` (found only at low confidence, look at it); `same` (the same pixels as another part, so one of the two labels is wrong); `none` (nothing found, try another word). Click a line and the canvas shows what it found, on a layer called `part list check`; the first row shows what no line found, which is what the list still needs a line for. Change the words and check again until the list is right. **Hide highlight** takes the layer off.
+   **Auto-detect parts** writes the list for you. Claude looks at the picture and writes a list, the split checks it, Claude sees the check sheet and rewrites the lines that found nothing or the wrong thing, up to three rounds (a minute or two); the best list lands in the box, with its verdicts, for you to edit. If you had already written a list it starts from yours, and yours is kept in the log. This is optional and needs an Anthropic API key (see "Auto-detect parts" below); the picture is sent to Anthropic.
+
+   **Edit shape** is for a part no word gets right. Click a line, then **Edit shape**: what the line found comes in as a see-through coloured layer in a `part shapes` group. The brush grows it, the eraser shrinks it, and any Krita tool works on it; a line that found nothing gets an empty layer to paint the part by hand. The next check or run uses your shape for that line in place of what its label finds, and the check marks it `yours`. Hide the layer, or delete it, to go back to the label. The layers are saved in the `.kra`.
 3. **Split and fill.** A few minutes. The parts arrive whole, hidden areas painted, as named layers in a `character_parts` group in draw order, with the face rig in a `face` group directly in front of the face. The log names each edit as it is drawn. A character whose face cannot be read as a rig (a beast) keeps its features on the head.
 4. **Export to Spine**, import the JSON into Spine with **Import Data**, and point the images path at the `images/` folder beside it. The character arrives assembled and ready to rig.
 
 Each run gets its own run id, so a new run never mixes with an old one, and a second run does not feed the first run's layers back in.
+
+### Auto-detect parts
+
+The node **Auto-Split Part List (Claude)** writes the part list with a vision model (Claude Opus 5.5 unless you name another). It is optional: nothing else in the tool uses the network.
+
+- **The key.** Create an API key in the Claude Console and save it as the only text in `ComfyUI/user/autosplit/anthropic_api_key.txt`, or set the `ANTHROPIC_API_KEY` environment variable before starting ComfyUI. The key is deliberately not an input of the node: an input's value is saved in every workflow and in every image ComfyUI writes.
+- **What is sent.** The picture, scaled down to 1568 px on its longer side, and each round's check sheet, to Anthropic's API.
+- **What it costs.** Each round is one API call and one split. The node's report gives the tokens used and what they come to at the model's list price.
+- **In ComfyUI:** `2D_Character_AutoSplit_PartList_Claude.json` runs it alone and shows the list, what each round tried, and the check of the list it kept. Its `part_list` output can be wired into the body orchestrator's `part_labels`. `starting_list` takes a list of your own to build on; `notes` takes anything it should know, in plain words.
+- **In Krita:** the **Auto-detect parts** button. The model and the number of rounds can be changed with `AUTOSPLIT_CLAUDE_MODEL` and `AUTOSPLIT_CLAUDE_ROUNDS`.
+
+It writes the words; it does not judge the result. Read the list it returns as you would read your own.
+
+### Shapes painted by hand, without Krita
+
+The body orchestrator's `user_shapes` input takes the same thing the Krita plugin sends: `{"folder": "<a folder in ComfyUI's input folder>", "shapes": [{"label": "left arm", "file": "left_arm.png"}]}`. Each file is a picture the size of the character's picture whose alpha (or brightness) is the shape. A label that is a line of the part list gets that shape in place of what the label finds; any other label becomes a part of its own.
 
 Without Krita:
 

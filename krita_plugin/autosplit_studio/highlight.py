@@ -30,13 +30,7 @@ def overlay(width, height, part, x, y, colour, veil=VEIL, ring=None):
     out.fill(QColor(0, 0, 0, veil))
     part = part.convertToFormat(QImage.Format_ARGB32_Premultiplied)
 
-    # the find's shape in the ring colour
-    shape = QImage(part.size(), QImage.Format_ARGB32_Premultiplied)
-    shape.fill(QColor(*colour))
-    p = QPainter(shape)
-    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-    p.drawImage(0, 0, part)
-    p.end()
+    shape = silhouette(part, colour)        # the find's shape in the ring colour
 
     p = QPainter(out)
     for dx, dy in _AROUND:                      # the shape grown by the ring's width
@@ -45,6 +39,19 @@ def overlay(width, height, part, x, y, colour, veil=VEIL, ring=None):
     p.drawImage(int(x), int(y), part)           # and the find itself cut out of it
     p.end()
     return out.convertToFormat(QImage.Format_ARGB32)
+
+
+def silhouette(part, colour):
+    """The find's shape in one flat colour (r, g, b): what a line's shape
+    layer starts out as. Same size as `part`; its alpha is the part's."""
+    part = part.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    shape = QImage(part.size(), QImage.Format_ARGB32_Premultiplied)
+    shape.fill(QColor(*colour))
+    p = QPainter(shape)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, part)
+    p.end()
+    return shape.convertToFormat(QImage.Format_ARGB32)
 
 
 def pixels(img):

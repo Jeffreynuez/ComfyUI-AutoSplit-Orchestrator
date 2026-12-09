@@ -1,0 +1,104 @@
+{
+  "1": {
+    "inputs": {
+      "image": "character.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "10": {
+    "inputs": {
+      "model": "sam3.pt",
+      "segmentor": "image",
+      "device": "cuda",
+      "precision": "fp32"
+    },
+    "class_type": "easy sam3ModelLoader",
+    "_meta": {
+      "title": "Load SAM3 Model"
+    }
+  },
+  "23": {
+    "class_type": "DepthAnythingV2Preprocessor",
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "ckpt_name": "depth_anything_v2_vitl.pth",
+      "resolution": 1024
+    },
+    "_meta": {
+      "title": "Depth (Depth Anything V2, near = bright)"
+    }
+  },
+  "40": {
+    "class_type": "AutoSplitPartListClaude",
+    "_meta": {
+      "title": "Auto-Split Part List (Claude)"
+    },
+    "inputs": {
+      "image": [
+        "1",
+        0
+      ],
+      "depth_map": [
+        "23",
+        0
+      ],
+      "sam3_model": [
+        "10",
+        0
+      ],
+      "model": "claude-opus-5-5",
+      "rounds": 3,
+      "starting_list": "",
+      "notes": "",
+      "output_directory": "autosplit_partlist",
+      "run_id": "",
+      "confidence_threshold": 0.3,
+      "lr_convention": "anatomical",
+      "character_facing": "front",
+      "depth_near": "bright",
+      "cluster_hair_front_back": true
+    }
+  },
+  "41": {
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "The part list"
+    },
+    "inputs": {
+      "anything": [
+        "40",
+        0
+      ]
+    }
+  },
+  "42": {
+    "class_type": "easy showAnything",
+    "_meta": {
+      "title": "What each round tried"
+    },
+    "inputs": {
+      "anything": [
+        "40",
+        1
+      ]
+    }
+  },
+  "43": {
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "The kept list, checked"
+    },
+    "inputs": {
+      "images": [
+        "40",
+        2
+      ]
+    }
+  }
+}

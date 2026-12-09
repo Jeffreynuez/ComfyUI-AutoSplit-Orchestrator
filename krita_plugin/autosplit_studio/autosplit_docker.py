@@ -4,10 +4,21 @@ AutoSplit Studio docker.
 Open a flat character image and write its part list (one part per line; the
 starter list is there to begin with). Then:
 
+  Auto-detect parts has Claude write the part list: it looks at the picture,
+                    the split checks its list, it fixes the lines that found
+                    nothing, up to three rounds (a minute or two). Needs an
+                    Anthropic API key on the ComfyUI side; the picture is sent
+                    to Anthropic. The list lands in the box for you to edit.
   Check part list   runs the split alone (seconds) and shows, for every line,
                     whether its label found its part. Click a line to see on
                     the canvas what it found; the first row shows what no line
                     found. Fix the words and check again.
+  Edit shape        puts the clicked line's find on a see-through layer in a
+                    "part shapes" group. Brush grows it, eraser shrinks it; a
+                    line that found nothing gets an empty layer to paint the
+                    part by hand. The next check or run uses the painted shape
+                    in place of what the label finds. Hide or delete the layer
+                    to go back to the label.
   Split and fill    runs the whole workflow (split, face, hidden-area fill;
                     minutes) and brings the filled parts in as named layers in
                     draw order, the face rig in its own group.
@@ -71,9 +82,14 @@ PART_SUBDIRS = ["split_parts_sam3", "split_parts_sam3_facial"]   # where older r
 SPINE_OUT_DIR = os.environ.get(
     "AUTOSPLIT_OUT", os.path.join(PROJECT_DIR, "spine_export"))
 SPINE_VERSION = "4.3.22"
+# Auto-detect parts: the Claude model that writes the part list, and how many lists it may try
+CLAUDE_MODEL = os.environ.get("AUTOSPLIT_CLAUDE_MODEL", comfy_client.AGENT_MODEL)
+CLAUDE_ROUNDS = int(os.environ.get("AUTOSPLIT_CLAUDE_ROUNDS", comfy_client.AGENT_ROUNDS))
 # ====================================================================
 
 PARTS_GROUP = "character_parts"             # the group the parts come in as
+SHAPES_GROUP = "part shapes"                # the group of hand-painted shapes, one layer per line
+SHAPES_OPACITY = 150                        # so the picture shows through (0 to 255)
 HIGHLIGHT_LAYER = "part list check"         # the layer a clicked line is shown on
 ANNOTATION = "autosplit_studio/part_list"   # the part list, kept in the .kra
 SETTINGS = "autosplit_studio"
@@ -135,10 +151,18 @@ def _character(doc):
     return os.path.splitext(os.path.basename(fn))[0] if fn else "character"
 
 
+def shape_colour(n):
+    """A colour for the n-th shape layer: each one a good step round the
+    colour wheel from the one before, so layers side by side are told apart."""
+    return QColor.fromHsv(int(100 + n * 137.5) % 360, 200, 255)
+
+
 def row_text(r):
     """One line of the verdict list."""
     if r.get("status") == "none":
         return "none   %s" % r["label"]
+    if "your shape" in (r.get("note") or ""):
+        return "%-6s %s   yours   %.1f%%" % ("ok", r["label"], 100.0 * float(r.get("share") or 0))
     return "%-6s %s   %.2f   %.1f%%" % (r.get("status", "?"), r["label"], float(r.get("score") or 0),
                                         100.0 * float(r.get("share") or 0))
 
@@ -165,6 +189,11 @@ class AutoSplitDocker(DockWidget):
         self.list_edit = QPlainTextEdit()
         self.list_edit.setMinimumHeight(150)
         self.list_edit.setPlainText(self._starter_list())
+        self.btn_auto = QPushButton("Auto-detect parts")
+        self.btn_auto.setToolTip("Claude (%s) writes the part list: it looks at the picture, the split checks "
+                                 "its list, it fixes the lines that failed. Sends the picture to Anthropic and "
+                                 "needs your API key on the ComfyUI side." % CLAUDE_MODEL)
+        self.btn_auto.clicked.connect(self.on_autodetect)
         self.btn_check = QPushButton("Check part list")
         self.btn_check.setToolTip("Runs the split alone (seconds) and shows what every line found.")
         self.btn_check.clicked.connect(self.on_check)
@@ -174,9 +203,16 @@ class AutoSplitDocker(DockWidget):
         self.btn_clear = QPushButton("Hide highlight")
         self.btn_clear.setToolTip("Take the 'part list check' layer off the canvas.")
         self.btn_clear.clicked.connect(self.on_hide_highlight)
+        self.btn_shape = QPushButton("Edit shape")
+        self.btn_shape.setToolTip("Put the clicked line's find on a layer you can paint: brush grows it, "
+                                  "eraser shrinks it. The next check or run uses your shape for that line.")
+        self.btn_shape.clicked.connect(self.on_edit_shape)
         row = QHBoxLayout()
-        for w in (self.btn_check, self.btn_starter, self.btn_clear):
+        for w in (self.btn_auto, self.btn_check, self.btn_starter):
             row.addWidget(w)
+        row2 = QHBoxLayout()
+        for w in (self.btn_shape, self.btn_clear):
+            row2.addWidget(w)
         self.rows = QListWidget()
         self.rows.setToolTip("Click a line to see on the canvas what its label found.")
         self.rows.itemClicked.connect(self.on_row)
@@ -199,6 +235,7 @@ class AutoSplitDocker(DockWidget):
         layout.addWidget(self.list_edit)
         layout.addLayout(row)
         layout.addWidget(self.rows)
+        layout.addLayout(row2)
         for w in (self.btn, self.btn_spine, self.prompt_edit, self.btn_skin, self.log):
             layout.addWidget(w)
         root.setLayout(layout)
@@ -225,7 +262,7 @@ class AutoSplitDocker(DockWidget):
         self.log.appendPlainText(str(msg))
 
     def _set_busy(self, busy):
-        for b in (self.btn, self.btn_check, self.btn_spine, self.btn_skin):
+        for b in (self.btn, self.btn_auto, self.btn_check, self.btn_shape, self.btn_spine, self.btn_skin):
             b.setEnabled(not busy)
 
     # ------------------------------ part list ------------------------------
@@ -312,12 +349,12 @@ class AutoSplitDocker(DockWidget):
         self.say("exporting active document (%dx%d)..." % (doc.width(), doc.height()))
         hidden = []
         for node in doc.rootNode().childNodes():
-            if node.name() == PARTS_GROUP and node.visible():
+            if node.name() in (PARTS_GROUP, SHAPES_GROUP) and node.visible():
                 node.setVisible(False)
                 hidden.append(node)
         if hidden:
             doc.refreshProjection()
-            self.say("(hid %d earlier %s group(s) for the export)" % (len(hidden), PARTS_GROUP))
+            self.say("(hid %s for the export)" % ", ".join(sorted(set("'%s'" % n.name() for n in hidden))))
         doc.setBatchmode(True)
         try:
             ok = doc.exportImage(tmp, InfoObject())
@@ -344,6 +381,52 @@ class AutoSplitDocker(DockWidget):
         self.say("ERROR: " + msg)
         self._set_busy(False)
 
+    # ---------------------------- auto-detect parts ----------------------------
+    def on_autodetect(self):
+        doc = self._ready()
+        if doc is None:
+            return
+        if not comfy_client.has_node(COMFY_URL, comfy_client.AGENT):
+            self.say("The ComfyUI at %s has no part list node (Auto-Split Part List (Claude)). Update the "
+                     "AutoSplit node package and restart ComfyUI." % COMFY_URL)
+            return
+        text = self.list_edit.toPlainText()
+        # a list the user wrote is a start to build on; the untouched starter list is not
+        start = "" if text.strip() == self._starter_list().strip() else text
+        tmp = self._export_flat(doc)
+        if tmp is None:
+            return
+        self._check_doc = _doc_key(doc)
+        self._before_auto = start
+        self.say("asking Claude (%s) for a part list: the picture is sent to Anthropic. Up to %d rounds of "
+                 "look, check, fix; a minute or two..." % (CLAUDE_MODEL, CLAUDE_ROUNDS))
+        self._start(lambda say: comfy_client.run_autodetect(COMFY_URL, WORKFLOW_API, tmp, start, COMFY_OUTPUT_DIR,
+                                                            progress=say, model=CLAUDE_MODEL, rounds=CLAUDE_ROUNDS),
+                    self._on_autodetect_done)
+
+    def _on_autodetect_done(self, result):
+        try:
+            doc = Krita.instance().activeDocument()
+            if getattr(self, "_before_auto", ""):   # nothing the user typed is lost
+                self.say("your list before auto-detect:")
+                for line in self._before_auto.strip().splitlines():
+                    self.say("    " + line)
+            self.list_edit.setPlainText(result["part_list"])
+            if doc is not None and _doc_key(doc) == self._check_doc:
+                self._store_list(doc, result["part_list"])
+            if result.get("check"):
+                self._show_check(result["check"])
+            bad, n, share = comfy_client.check_summary(result.get("check"))
+            self.info.setText("Auto-detect kept the list of round %d of %d: %d of %d lines need a look%s. "
+                              "Edit the list, check it, or Split and fill."
+                              % (result.get("best", 0) + 1, result.get("rounds", 1), bad, n,
+                                 (", %.1f%% of the character in no part" % (100 * share)) if share >= 0.005 else ""))
+        except Exception as e:
+            self.say("ERROR showing the list: %s" % e)
+            self.say(traceback.format_exc())
+        finally:
+            self._set_busy(False)
+
     # --------------------------- part list check ---------------------------
     def on_check(self):
         doc = self._ready()
@@ -354,10 +437,11 @@ class AutoSplitDocker(DockWidget):
         tmp = self._export_flat(doc)
         if tmp is None:
             return
+        shapes = self._collect_shapes(doc)
         self._check_doc = _doc_key(doc)
         name = _character(doc)
         self._start(lambda say: comfy_client.run_check(COMFY_URL, WORKFLOW_API, tmp, text, COMFY_OUTPUT_DIR,
-                                                       progress=say, character=name),
+                                                       progress=say, character=name, shapes=shapes),
                     self._on_check_done)
 
     def _on_check_done(self, rec):
@@ -459,6 +543,111 @@ class AutoSplitDocker(DockWidget):
         if doc is not None and self._clear_highlight(doc):
             doc.refreshProjection()
 
+    # ------------------------------ part shapes ------------------------------
+    def _shapes_group(self, doc, create=False):
+        for node in doc.rootNode().childNodes():
+            if node.name() == SHAPES_GROUP:
+                return node
+        if not create:
+            return None
+        group = doc.createGroupLayer(SHAPES_GROUP)
+        doc.rootNode().addChildNode(group, None)
+        try:
+            group.setOpacity(SHAPES_OPACITY)
+        except Exception:
+            pass
+        return group
+
+    def on_edit_shape(self):
+        """The clicked line's find as a layer to paint on (empty for a line
+        that found nothing)."""
+        try:
+            doc = Krita.instance().activeDocument()
+            item = self.rows.currentItem()
+            rec = self._check
+            if doc is None or not rec or item is None:
+                self.say("Check the part list, click a line in the list, then Edit shape.")
+                return
+            if _doc_key(doc) != self._check_doc:
+                self.say("This check was made on another document. Check this one first.")
+                return
+            i = item.data(Qt.UserRole)
+            if i == -1:
+                self.say("That row is what no line found. Add a line for it to the part list, check again, "
+                         "then pick that line (a line that finds nothing gets an empty layer to paint).")
+                return
+            r = rec["rows"][int(i)]
+            label = r["label"]
+            group = self._shapes_group(doc, create=True)
+            node = None
+            for child in group.childNodes():
+                if child.name().strip().lower() == label.strip().lower():
+                    node = child
+            made = node is None
+            colour = shape_colour(len(group.childNodes()))
+            if made:
+                node = doc.createNode(label, "paintlayer")
+                box = r.get("xyxy_full")
+                img = QImage(r["_path"]) if r.get("_path") else QImage()
+                if not img.isNull() and box:
+                    w, h = int(box[2] - box[0]), int(box[3] - box[1])
+                    if (img.width(), img.height()) != (w, h) and w > 0 and h > 0:
+                        img = img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                    flat = highlight.silhouette(img, (colour.red(), colour.green(), colour.blue()))
+                    node.setPixelData(QByteArray(highlight.pixels(flat)), int(box[0]), int(box[1]), w, h)
+                group.addChildNode(node, None)
+            node.setVisible(True)
+            group.setVisible(True)
+            self._clear_highlight(doc)
+            try:    # so the next stroke lands on this layer, in its colour
+                doc.setActiveNode(node)
+                if made:
+                    from krita import ManagedColor
+                    Krita.instance().activeWindow().activeView().setForeGroundColor(ManagedColor.fromQColor(colour))
+            except Exception:
+                pass
+            doc.refreshProjection()
+            self.info.setText("'%s' is %s in '%s'. Brush grows it, eraser shrinks it; the next check or run "
+                              "uses it. Hide or delete the layer to go back to what the label finds."
+                              % (label, "on a new layer" if made else "already a layer", SHAPES_GROUP))
+        except Exception as e:
+            self.say("ERROR making the shape layer: %s" % e)
+            self.say(traceback.format_exc())
+
+    def _collect_shapes(self, doc):
+        """The hand-painted shapes of this document as [(label, PNG path)]:
+        every visible, non-empty paint layer in the 'part shapes' group, saved
+        at the size of the picture."""
+        group = self._shapes_group(doc)
+        if group is None:
+            return []
+        folder = os.path.join(tempfile.gettempdir(), "autosplit_shapes")
+        os.makedirs(folder, exist_ok=True)
+        out, w, h = [], doc.width(), doc.height()
+        for n, node in enumerate(group.childNodes()):
+            label = node.name().strip()
+            if not label or node.type() != "paintlayer":
+                continue
+            if not node.visible():
+                self.say("(shape '%s' is hidden: left to its label)" % label)
+                continue
+            try:
+                if node.bounds().isEmpty():
+                    self.say("(shape '%s' is empty: left to its label)" % label)
+                    continue
+            except Exception:
+                pass
+            raw = bytes(node.pixelData(0, 0, w, h))
+            if len(raw) != w * h * 4:
+                self.say("(shape '%s' could not be read)" % label)
+                continue
+            path = os.path.join(folder, "shape_%02d.png" % n)
+            if QImage(raw, w, h, QImage.Format_ARGB32).save(path, "PNG"):
+                out.append((label, path))
+        if out:
+            self.say("using your shape for: %s" % ", ".join(l for l, _ in out))
+        return out
+
     # ---------------------------- split and fill ----------------------------
     def on_split(self):
         doc = self._ready(need_fill=True)
@@ -469,11 +658,12 @@ class AutoSplitDocker(DockWidget):
         tmp = self._export_flat(doc)
         if tmp is None:
             return
+        shapes = self._collect_shapes(doc)
         self._check_doc = _doc_key(doc)
         self.say("split, face and fill: this takes a few minutes...")
         name = _character(doc)
         self._start(lambda say: comfy_client.run_rig(COMFY_URL, WORKFLOW_API, tmp, text, COMFY_OUTPUT_DIR,
-                                                     progress=say, character=name),
+                                                     progress=say, character=name, shapes=shapes),
                     self._on_split_done)
 
     def _on_split_done(self, result):

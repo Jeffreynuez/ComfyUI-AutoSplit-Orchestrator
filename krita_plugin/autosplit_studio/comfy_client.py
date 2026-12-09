@@ -14,6 +14,10 @@ Three runs share that path:
              every line found, for the part list check;
   run_rig    the whole workflow (split, face, fill): the filled parts and the
              face rig, ready to come in as layers;
+  run_autodetect  the part list written by Claude: it looks at the picture,
+             the split checks its list, it fixes the lines that failed. Needs
+             an Anthropic API key on the ComfyUI side (see nodes_partlist.py);
+             the picture is sent to Anthropic;
   run_split  the split alone on the older two-pass workflow (the terminal
              driver still uses it).
 """
@@ -78,10 +82,12 @@ def new_run_id():
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
 
 
-def upload_image(comfy_url, path):
-    """Multipart upload into ComfyUI's input folder. Returns the LoadImage ref."""
+def upload_image(comfy_url, path, subfolder="", name=None):
+    """Multipart upload into ComfyUI's input folder (into `subfolder` of it
+    when one is given, under `name` when one is given). Returns the LoadImage
+    ref: "<subfolder>/<name>"."""
     boundary = "----autosplit" + uuid.uuid4().hex
-    fname = os.path.basename(path)
+    fname = name or os.path.basename(path)
     with open(path, "rb") as f:
         filedata = f.read()
     parts = []
@@ -91,6 +97,9 @@ def upload_image(comfy_url, path):
     parts.append(b"Content-Type: image/png\r\n\r\n")
     parts.append(filedata)
     parts.append(b"\r\n")
+    if subfolder:
+        parts.append(("--%s\r\n" % boundary).encode())
+        parts.append(('Content-Disposition: form-data; name="subfolder"\r\n\r\n%s\r\n' % subfolder).encode())
     parts.append(("--%s\r\n" % boundary).encode())
     parts.append(b'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n')
     parts.append(("--%s--\r\n" % boundary).encode())
@@ -164,6 +173,9 @@ def stamp_run_id(wf, run_id):
 
 ORCHESTRATOR = "AutoSplitOrchestratorSAM3"
 FILL = "AutoSplitFillKlein"
+AGENT = "AutoSplitPartListClaude"
+AGENT_MODEL = "claude-opus-5-5"
+AGENT_ROUNDS = 3
 
 
 def _is_link(v, wf):
@@ -210,6 +222,25 @@ def set_character(wf, name):
             n.setdefault("inputs", {})["character_name"] = safe_name(name)
 
 
+def upload_shapes(comfy_url, shapes, run_id):
+    """Send the user's hand-painted shapes to ComfyUI and return the text the
+    split's user_shapes input takes ("" when there are none). shapes: a list
+    of (label, path of a PNG the size of the picture whose alpha is the
+    shape). They go into input/autosplit_shapes/<run_id>/."""
+    if not shapes:
+        return ""
+    folder = "autosplit_shapes/" + safe_name(run_id, "run")
+    listed, used = [], set()
+    for label, path in shapes:
+        fn = safe_name(label, "shape")
+        while fn.lower() in used:       # two labels that come to the same file name
+            fn += "_"
+        used.add(fn.lower())
+        upload_image(comfy_url, path, subfolder=folder, name=fn + ".png")
+        listed.append({"label": label, "file": fn + ".png"})
+    return json.dumps({"folder": folder, "shapes": listed})
+
+
 def keep_upstream(wf, key):
     """Only the node `key` and what feeds it: the split alone, without the
     face, the fill and the previews, for a part list check."""
@@ -225,7 +256,7 @@ def keep_upstream(wf, key):
     return {k: n for k, n in wf.items() if k in keep}
 
 
-def prepare(wf, image_ref, part_list_text, run_id, check_only=False, character=None):
+def prepare(wf, image_ref, part_list_text, run_id, check_only=False, character=None, user_shapes=""):
     """An API-format workflow made ready to queue: SAM 3 only, alpha cutouts,
     the user's part list, the run id, the uploaded picture, and the
     character's name when one is given. check_only keeps
@@ -239,6 +270,11 @@ def prepare(wf, image_ref, part_list_text, run_id, check_only=False, character=N
         raise RuntimeError("The workflow has no body split (an Auto-Split Orchestrator that is "
                            "not fed a head crop). Is it the AutoSplit Rig workflow, in API format?")
     set_part_list(wf, part_list_text)
+    # the user's hand-painted shapes go to the body split (and an earlier run's are never left in)
+    if user_shapes:
+        wf[body].setdefault("inputs", {})["user_shapes"] = user_shapes
+    else:
+        wf[body].setdefault("inputs", {}).pop("user_shapes", None)
     if character:
         set_character(wf, character)
     stamp_run_id(wf, run_id)
@@ -294,9 +330,11 @@ def check_summary(rec):
 
 
 def run_check(comfy_url, workflow_api_path, image_path, part_list_text, output_dir,
-              progress=None, timeout_s=600, run_id=None, character=None):
-    """The body split alone with this part list. Returns the check
-    (read_check) with "run_id" added; raises when the node saved none."""
+              progress=None, timeout_s=600, run_id=None, character=None, shapes=None):
+    """The body split alone with this part list, and with the user's
+    hand-painted shapes (a list of (label, PNG path)) in place of what those
+    labels find. Returns the check (read_check) with "run_id" added; raises
+    when the node saved none."""
     def say(m):
         if progress:
             progress(m)
@@ -305,7 +343,10 @@ def run_check(comfy_url, workflow_api_path, image_path, part_list_text, output_d
     run_id = run_id or new_run_id()
     ref = upload_image(comfy_url, image_path)
     say("uploaded %s" % os.path.basename(image_path))
-    wf, folders = prepare(wf, ref, part_list_text, run_id, check_only=True, character=character)
+    spec = upload_shapes(comfy_url, shapes, run_id)
+    if spec:
+        say("sent %d hand-painted shape%s" % (len(shapes), "" if len(shapes) == 1 else "s"))
+    wf, folders = prepare(wf, ref, part_list_text, run_id, check_only=True, character=character, user_shapes=spec)
     entry = queue_and_wait(comfy_url, wf, progress=progress, timeout_s=timeout_s, label="split")
     folder = None
     for p in _ui(entry, "autosplit"):
@@ -318,6 +359,85 @@ def run_check(comfy_url, workflow_api_path, image_path, part_list_text, output_d
                            "Update the AutoSplit node and restart ComfyUI." % folder)
     rec["run_id"] = run_id
     return rec
+
+
+def prepare_autodetect(wf, image_ref, start_text, run_id, model=None, rounds=None, notes=""):
+    """The workflow that has Claude write the part list: the picture, SAM 3
+    and depth as the body split has them, and the part list node in the body
+    split's place (with its left/right, facing and depth settings). Returns
+    (workflow, the run's folder relative to ComfyUI's output folder)."""
+    wf, _ = sanitize_workflow(wf)
+    body = body_orchestrator(wf)
+    if body is None:
+        raise RuntimeError("The workflow has no body split (an Auto-Split Orchestrator that is "
+                           "not fed a head crop). Is it the AutoSplit Rig workflow, in API format?")
+    src = wf[body].get("inputs", {})
+    only = keep_upstream(wf, body)
+    only.pop(body)
+    inputs = {"image": src.get("image"), "depth_map": src.get("depth_map"), "sam3_model": src.get("sam3_model"),
+              "model": model or AGENT_MODEL, "rounds": int(rounds or AGENT_ROUNDS),
+              "starting_list": (start_text or "").strip(), "notes": (notes or "").strip(),
+              "output_directory": "autosplit_partlist", "run_id": run_id}
+    for k in ("confidence_threshold", "lr_convention", "character_facing", "depth_near", "cluster_hair_front_back"):
+        if k in src and not _is_link(src[k], wf):
+            inputs[k] = src[k]
+    only["autodetect"] = {"class_type": AGENT, "inputs": inputs}
+    if inject_input_image(only, image_ref) == 0:
+        raise RuntimeError("No LoadImage node in the workflow - is it API format?")
+    return only, os.path.join("autosplit_partlist", run_id)
+
+
+def new_lines(path, seen):
+    """The lines a growing text file has gained since the last look. seen: a
+    one-item list holding how many lines were read so far."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [ln.rstrip("\n") for ln in f]
+    except OSError:
+        return []
+    fresh = lines[seen[0]:]
+    seen[0] = len(lines)
+    return fresh
+
+
+def run_autodetect(comfy_url, workflow_api_path, image_path, start_text, output_dir,
+                   progress=None, timeout_s=1800, run_id=None, model=None, rounds=None, notes=""):
+    """Have Claude write the part list (look, check, fix). start_text: a list
+    the user already wrote, to start from ("" for none). Returns {"run_id",
+    "part_list", "rounds", "best", "check"}: "check" is the part list check
+    of the list that was kept (read_check)."""
+    def say(m):
+        if progress:
+            progress(m)
+
+    wf = json.load(open(workflow_api_path, encoding="utf-8"))
+    run_id = run_id or new_run_id()
+    ref = upload_image(comfy_url, image_path)
+    say("uploaded %s" % os.path.basename(image_path))
+    wf, rel = prepare_autodetect(wf, ref, start_text, run_id, model=model, rounds=rounds, notes=notes)
+    folder = _abs(output_dir, rel)
+    seen = [0]
+
+    def tick(elapsed):
+        for line in new_lines(os.path.join(folder, "progress.log"), seen):
+            say("  " + line)
+
+    entry = queue_and_wait(comfy_url, wf, progress=progress, timeout_s=timeout_s, label="auto-detect", tick=tick)
+    item = (_ui(entry, "autosplit_partlist") or [None])[-1]
+    if item and item.get("part_list"):
+        text, body = item["part_list"], _abs(output_dir, item.get("body") or "")
+        n, best = int(item.get("rounds") or 1), int(item.get("best") or 0)
+    else:   # the node reported nothing: read what it wrote
+        try:
+            rec = json.load(open(os.path.join(folder, "agent.json"), encoding="utf-8"))
+        except Exception:
+            raise RuntimeError("Auto-detect finished but left no part list in\n  %s" % folder)
+        best, n = int(rec.get("best") or 0), len(rec.get("rounds") or [])
+        text, body = rec.get("part_list") or "", _abs(output_dir, rec["rounds"][best].get("folder") or "")
+    if not text.strip():
+        raise RuntimeError("Auto-detect came back with an empty part list.")
+    return {"prompt_id": entry.get("_prompt_id"), "run_id": run_id, "part_list": text.strip(),
+            "rounds": n, "best": best, "check": read_check(body)}
 
 
 def new_edits(work, seen):
@@ -333,7 +453,7 @@ def new_edits(work, seen):
 
 
 def run_rig(comfy_url, workflow_api_path, image_path, part_list_text, output_dir,
-            progress=None, timeout_s=3600, run_id=None, character=None):
+            progress=None, timeout_s=3600, run_id=None, character=None, shapes=None):
     """The whole workflow: split, face, fill. Returns
     {"run_id", "passes": [{"folder", "pass"}], "face_rig": bool, "check"}:
     "passes" are the FILLED body and, when a face rig was built, its parts;
@@ -348,7 +468,10 @@ def run_rig(comfy_url, workflow_api_path, image_path, part_list_text, output_dir
     run_id = run_id or new_run_id()
     ref = upload_image(comfy_url, image_path)
     say("uploaded %s" % os.path.basename(image_path))
-    wf, folders = prepare(wf, ref, part_list_text, run_id, character=character)
+    spec = upload_shapes(comfy_url, shapes, run_id)
+    if spec:
+        say("sent %d hand-painted shape%s" % (len(shapes), "" if len(shapes) == 1 else "s"))
+    wf, folders = prepare(wf, ref, part_list_text, run_id, character=character, user_shapes=spec)
     body = _abs(output_dir, folders["body"])
     seen = set()
 
