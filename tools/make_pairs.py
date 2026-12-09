@@ -92,6 +92,9 @@ MIN_COVERED = 0.05      # a garment gets an only_ pair when at least this much o
 MIN_ALONE = 0.003       # a part gets an alone_ pair when it is at least this share of the character
 MAX_HOLE = 0.004        # a pair is dropped when leaving its parts out opens a hole larger than this share
 MARGIN = 0.06           # page left round the character, as a share of its longer side
+DARK_PART = 70          # a part alone whose median brightness (0 to 255) is under this goes on the light page
+DARK_SHARE = 0.02       # so does a character with more than this share of near-black pixels
+NEAR_BLACK = 28
 
 
 def slug(text):
@@ -264,7 +267,7 @@ def plan(rig, parts, mp, alone=True):
         add("off_" + slug(n), "garment", [n],
             peel.garment_prompt(say(target), [say(n)], [], False, plural=parts[target]["plural"]), hidden, gain)
 
-    if len(garments) >= 2:
+    if len(garments) >= 2 and mp.get("base_body", True):       # "only X over the base body" needs a base body
         for g in garments:
             others = [n for n in garments if n != g]
             hidden, gain = uncovered(others)
@@ -323,7 +326,19 @@ def plan(rig, parts, mp, alone=True):
 
 
 def _frame(rig, margin=MARGIN):
-    box = rig.render().getbbox() or (0, 0, rig.W, rig.H)
+    """The box the pictures are cut to: the character plus a margin. Stray
+    specks far from the character (a PSD often has a few) do not widen it."""
+    full = rig.render()
+    box = full.getbbox() or (0, 0, rig.W, rig.H)
+    if cv2 is not None:
+        on = (np.asarray(full)[..., 3] >= 128).astype(np.uint8)
+        n, _, stats, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+        least = max(30, int(0.0005 * on.sum()))
+        keep = [stats[i] for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= least]
+        if keep:
+            box = (min(int(k[cv2.CC_STAT_LEFT]) for k in keep), min(int(k[cv2.CC_STAT_TOP]) for k in keep),
+                   max(int(k[cv2.CC_STAT_LEFT] + k[cv2.CC_STAT_WIDTH]) for k in keep),
+                   max(int(k[cv2.CC_STAT_TOP] + k[cv2.CC_STAT_HEIGHT]) for k in keep))
     m = int(round(margin * max(box[2] - box[0], box[3] - box[1])))
     return (max(0, box[0] - m), max(0, box[1] - m), min(rig.W, box[2] + m), min(rig.H, box[3] + m))
 
@@ -339,39 +354,65 @@ def _flat(img, page, box, side):
     return out
 
 
-def write(rig, pairs, out, name, page, side=1536):
-    """Write the pairs, their manifest and the sheet. Returns the manifest."""
+def page_for(img, part=False):
+    """The plain page for a picture when none is asked for: black, or light
+    grey when what is in the picture would be lost on black. A whole
+    character goes by its share of near-black pixels (the Krita plugin's
+    rule); a part alone by its median brightness. img: RGBA."""
+    a = np.asarray(img)
+    px = a[a[..., 3] >= 128][:, :3].astype(np.float32)
+    if not len(px):
+        return PAGES["black"]
+    if part:
+        bright = px @ np.array([0.299, 0.587, 0.114], np.float32)
+        return PAGES["light"] if float(np.median(bright)) < DARK_PART else PAGES["black"]
+    return PAGES["light"] if float((px.max(axis=1) < NEAR_BLACK).mean()) > DARK_SHARE else PAGES["black"]
+
+
+def write(rig, pairs, out, name, page=None, side=1536):
+    """Write the pairs, their manifest and the sheet. Returns the manifest.
+    page: (r, g, b) for every pair, or None to choose one for the character
+    and one for each part alone (see page_for). A pair's before and after are
+    always on the same page."""
     os.makedirs(out, exist_ok=True)
     box = _frame(rig)
-    start = _flat(rig.render(), page, box, side)
-    rows = []
+    full = rig.render()
+    whole = tuple(page) if page else page_for(full)
+    starts, rows, listed = {}, [], []
     for p in pairs:
         root = "%s__%s" % (slug(name), p["name"])
-        end = _flat(rig.render(set(p["hidden"])), page, box, side)
-        start.save(os.path.join(out, root + "_start.png"))
+        after = rig.render(set(p["hidden"]))
+        pg = tuple(page) if page else (page_for(after, part=True) if p["kind"] == "part alone" else whole)
+        if pg not in starts:
+            starts[pg] = _flat(full, pg, box, side)
+        end = _flat(after, pg, box, side)
+        starts[pg].save(os.path.join(out, root + "_start.png"))
         end.save(os.path.join(out, root + "_end.png"))
         with open(os.path.join(out, root + ".txt"), "w", encoding="utf-8") as f:
             f.write(p["text"] + "\n")
-        rows.append((p, end))
-    manifest = {"rig": name, "source": os.path.basename(rig.folder.rstrip("/\\")), "page": list(page),
-                "size": list(start.size), "pairs": [{k: v for k, v in p.items() if k != "hidden"} for p in pairs]}
+        rows.append((p, starts[pg], end))
+        listed.append(dict({k: v for k, v in p.items() if k != "hidden"}, page=list(pg)))
+    size = list(next(iter(starts.values())).size) if starts else [0, 0]
+    manifest = {"rig": name, "source": os.path.basename(rig.folder.rstrip("/\\")),
+                "page": list(page) if page else "chosen per pair", "size": size, "pairs": listed}
     with open(os.path.join(out, slug(name) + "__pairs.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
-    pair_sheet(start, rows).save(os.path.join(out, slug(name) + "__sheet.jpg"), quality=88)
+    if rows:
+        pair_sheet(rows).save(os.path.join(out, slug(name) + "__sheet.jpg"), quality=88)
     return manifest
 
 
-def pair_sheet(start, rows, height=520, text_w=560):
-    """Every pair on one sheet: before, after, and the instruction."""
-    s = float(height) / start.height
-    w = max(1, int(round(start.width * s)))
+def pair_sheet(rows, height=520, text_w=560):
+    """Every pair on one sheet: before, after, and the instruction. rows: [(pair, start, end)]."""
+    first = rows[0][1]
+    s = float(height) / first.height
+    w = max(1, int(round(first.width * s)))
     pad, line = 10, 16
     sheet = Image.new("RGB", (pad * 4 + w * 2 + text_w, max(1, len(rows)) * (height + pad) + pad), (30, 30, 30))
     d = ImageDraw.Draw(sheet)
-    small = start.resize((w, height), Image.LANCZOS)
-    for i, (p, end) in enumerate(rows):
+    for i, (p, start, end) in enumerate(rows):
         y = pad + i * (height + pad)
-        sheet.paste(small, (pad, y))
+        sheet.paste(start.resize((w, height), Image.LANCZOS), (pad, y))
         sheet.paste(end.resize((w, height), Image.LANCZOS), (pad * 2 + w, y))
         x = pad * 3 + w * 2
         d.text((x, y), "%s   (%s; uncovers %.1f%% of the character%s)" % (
@@ -433,7 +474,9 @@ def main():
     p.add_argument("rig")
     p.add_argument("--map", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--page", default="black", help="black, light, grey, white or #RRGGBB (default black)")
+    p.add_argument("--page", default="auto",
+                   help="auto (default: black, or light grey for a dark character or a dark part alone), "
+                        "black, light, grey, white or #RRGGBB")
     p.add_argument("--side", type=int, default=1536, help="longer side of the written pictures")
     p.add_argument("--no-alone", action="store_true", help="leave out the alone_ pairs (one part by itself)")
     args = ap.parse_args()
@@ -446,7 +489,8 @@ def main():
         return
     with open(args.map, encoding="utf-8") as f:
         mp = json.load(f)
-    page = PAGES.get(args.page) or tuple(int(args.page.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+    page = None if args.page == "auto" else (
+        PAGES.get(args.page) or tuple(int(args.page.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)))
     parts = resolve(rig, mp)
     pairs, info = plan(rig, parts, mp, alone=not args.no_alone)
     name = mp.get("rig") or os.path.basename(args.rig.rstrip("/\\"))

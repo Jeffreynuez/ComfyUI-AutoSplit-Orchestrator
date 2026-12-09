@@ -1,0 +1,22 @@
+{
+ "rig": "wildrick_side",
+ "_about": "Wildrick Hen'low, the side view of Wildrick Hen'low.psd (gt_from_psd.py --group \"Side\" --skip \"right arm\" \"right arm copy\" --crop 150). Names only, no artwork. The PSD keeps the far (right) arm's two pieces beside the figure, not in place, so they are left out of the export; the far hand is in place. His clothes are painted into the limbs: no bare body, no base-body pair. Sides are the character's own.",
+ "base_body": false,
+ "arms_show": "tunic top",
+ "parts": {
+  "head": {"kind": "body", "layers": ["#7"], "say": "the head"},
+  "hair bun": {"kind": "hair", "layers": ["#5"], "say": "the black hair bun"},
+  "neck": {"kind": "body", "layers": ["#6"], "say": "the neck"},
+  "tunic top": {"kind": "body", "layers": ["#10"], "say": "the brown tunic top"},
+  "tunic skirt": {"kind": "garment", "layers": ["#8", "#9"], "say": "the brown tunic skirt"},
+  "pelvis": {"kind": "body", "layers": ["#2"], "say": "the hips"},
+  "right leg": {"kind": "body", "layers": ["#1"], "say": "the right leg"},
+  "left leg": {"kind": "body", "layers": ["#4"], "say": "the left leg"},
+  "left arm": {"kind": "body", "arm": true, "layers": ["#15", "#16", "#14"], "say": "the left arm"},
+  "right hand": {"kind": "body", "arm": true, "layers": ["#0"], "say": "the right hand"},
+  "fur collar": {"kind": "garment", "layers": ["#17"], "say": "the white fur collar"},
+  "fur belt": {"kind": "garment", "layers": ["#11", "#13"], "say": "the grey fur belt"},
+  "fox tail": {"kind": "garment", "layers": ["#3"], "say": "the grey fox tail"},
+  "bead rope": {"kind": "garment", "layers": ["#12"], "say": "the blue bead rope"}
+ }
+}

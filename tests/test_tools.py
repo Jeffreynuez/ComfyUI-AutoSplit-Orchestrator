@@ -246,6 +246,9 @@ def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words(
         assert by["no_staff"]["text"] == "Remove the wooden staff." and by["no_staff"]["uncovers"] == 0
         plain, _ = make_pairs.plan(rig, parts, {k: v for k, v in mp.items() if k != "arms_show"}, alone=False)
         assert [p["text"] for p in plain if p["name"] == "no_arms"] == [peel.NO_ARMS + peel.KEEP]
+        # a rig with no body painted under its clothes: no base-body pair, and no "only X on the base body" pairs
+        nobody, _ = make_pairs.plan(rig, parts, dict(mp, base_body=False), alone=False)
+        assert [p["name"] for p in nobody] == ["off_shirt", "off_skirt", "no_hair", "no_arms", "no_staff"]
         # a creature's base body wears nothing
         bare, _ = make_pairs.plan(rig, parts, dict(mp, base_wears=""), alone=False)
         assert "with nothing worn on it" in bare[0]["text"] and "wearing only" not in bare[0]["text"]
@@ -278,6 +281,21 @@ def test_training_pairs_are_the_rig_with_parts_left_out_and_the_fills_own_words(
         assert np.abs(np.asarray(a).astype(int) - np.asarray(b).astype(int)).max() > 60
         assert open(os.path.join(out, "block_man__off_shirt.txt")).read().strip() == by["off_shirt"]["text"]
         assert [p["name"] for p in man["pairs"]] == list(by) and "hidden" not in man["pairs"][0]
+        # with no page asked for, a dark part alone goes on the light page and its "before" with it
+        auto = make_pairs.write(rig, full, os.path.join(d, "auto"), mp["rig"], side=200)
+        pages = {q["name"]: tuple(q["page"]) for q in auto["pairs"]}
+        assert pages["alone_hair"] == (222, 224, 228) and pages["alone_torso"] == (0, 0, 0) and pages["off_shirt"] == (0, 0, 0)
+        for root, corner in (("block_man__alone_hair", (222, 224, 228)), ("block_man__alone_torso", (0, 0, 0))):
+            for end in ("_start.png", "_end.png"):
+                assert Image.open(os.path.join(d, "auto", root + end)).getpixel((1, 1)) == corner
+        ink = Image.new("RGBA", (10, 10), (10, 10, 12, 255))
+        assert make_pairs.page_for(ink) == (222, 224, 228) and make_pairs.page_for(Image.new("RGBA", (4, 4), (0, 0, 0, 0))) == (0, 0, 0)
+        # a stray speck far from the character does not widen the frame the pictures are cut to
+        box = make_pairs._frame(rig, 0)
+        Image.new("RGBA", (2, 2), (255, 255, 255, 255)).save(os.path.join(d, "layers", "speck.png"))
+        json.dump({"canvas": [200, 300], "layers": layers + [{"index": 7, "name": "speck", "file": "layers/speck.png", "bbox": [2, 290, 4, 292]}]},
+                  open(os.path.join(d, "gt.json"), "w"))
+        assert make_pairs._frame(make_pairs.Rig(d), 0) == box == (40, 30, 150, 280)
         assert make_pairs.layer_sheet(rig, cols=4).size[0] > 100
         # a map that names a layer twice, or one the rig does not have, is refused with the reason
         for bad, why in (({"a": {"layers": ["Body"]}, "b": {"layers": ["#0"]}}, "in two parts"),
